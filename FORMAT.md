@@ -117,18 +117,35 @@ python hport.py --selftest      # PCNT vs parse on 5 files + presence of F11
 | # | fact | how it was measured |
 |---|---|---|
 | F9 | Do not convert: `SoundInfo, AssetSound, AssetGeneric, AssetGenericBase, DynaGeneric, AssetJSP, AssetJSP_INFO, AssetMODL, AssetRWTX` | `ArchiveEditorFunctions.GetUnconvertableAssets()` |
+| F20 | The residue is **2,151 distinct** `type:name` pairs — but **3,811 occurrences** summed per archive | `hport report` and `hport residual` for the distinct count; the per-archive sum is described below |
 
 Mapped to 4-char codes, the ones that appear in this mod are:
 **`MODL`, `RWTX`, `SND `, `JSP `, `SNDI`** — that is, every model, texture, sound
 and JSP.
 
+**The count, corrected.** `hport` reports **2,151**, not the 2,075 this section
+previously stated. The 2,075 is stale rather than contradictory: it predates `SNDS`
+being added to `UNCONVERTIBLE` (`hport.py:29`), and 2151 − 2075 = **76**, exactly
+the SNDS count. The 2,484 was an estimate and is superseded.
+
+The 2,151 agrees type by type with an independent reading of Industrial Park's
+`GetUnconvertableAssets()` class list —
+`MODL 1178 · RWTX 706 · SND 105 · JSP 86 · SNDS 76`. That is a cross-check against
+the **source**, not against the running tool; extracting the real list at runtime is
+Phase 1's job.
+
+**Distinct ≠ workload.** The 2,151 counts *distinct* pairs — `hard` is a `set` in
+`view_report`. Summed **per archive**, the substitution workload is **3,811
+occurrences**, 1.77× larger. Phase 3 budgets per occurrence; 2,151 is the metric
+for validating the parser.
+
+Verify the distinct count with `hport report` (the `NON-CONVERTIBLE` line) and
+`hport residual | wc -l` (must be 2,151).
+
 > **Not confirmed:** the mapping of `DynaGeneric` to a 4-char code. `DYNA`
 > exists in the mod (1,168 assets, 409 absent from the base) but I do **not**
 > count it as non-convertible, because I have not verified that it is the same
-> type. This explains the gap between the 2,075 non-convertible that `hport`
-> reports and the 2,484 I had estimated. **The authoritative count comes from the
-> real `GetUnconvertableAssets()`, in Phase 1.** To resolve: confront the two
-> lists.
+> type. This is the one question in this section still open.
 
 ## 6. `.HIP` and `.HOP` are INDEPENDENT archives
 
