@@ -89,7 +89,10 @@ namespace BfbbConvert
                 int count = archive.AssetCount;
                 fields.Add("\"assets_in\":" + count);
                 fields.Add("\"assets_out\":" + count);
-                fields.Add("\"substituted\":" + archive.Leftover.Count);
+                // Named for what it is: the count of unconvertible assets, not a count of
+                // substitutions. Nothing substitutes - an unconvertible asset that has a
+                // retail twin still has it only after Phase 3.
+                fields.Add("\"leftover_occurrences\":" + archive.Leftover.Count);
                 fields.Add("\"leftover\":" + JsonArray(archive.Leftover));
                 fields.Add("\"generic\":" + JsonArray(archive.Generic));
                 fields.Add("\"parse_errors\":" + JsonArray(archive.ParseErrors));
@@ -103,16 +106,24 @@ namespace BfbbConvert
                 }
                 else
                 {
-                    archive.Save(outPath);
                     // Save() reports a failed write by showing a dialog (:313), and that
-                    // dialog is suppressed here - so silence is not success. Check the file,
-                    // and report whatever the dialog would have said.
+                    // dialog is suppressed here - so silence is not success. Clearing
+                    // LastMessage first matters: OpenFile also shows dialogs (which the
+                    // suppression captures), and a stale one would fail an archive that
+                    // converted. After Save(), a non-null LastMessage is the failure.
+                    IndustrialPark.MessageBox.LastMessage = null;
+                    archive.Save(outPath);
+                    if (IndustrialPark.MessageBox.LastMessage != null)
+                        throw new IOException("Save() failed: "
+                            + IndustrialPark.MessageBox.LastMessage);
+
+                    // Second net, and the reason the dialog alone is not enough: ToBytes()
+                    // can succeed while File.WriteAllBytes dies on a full disk, leaving a
+                    // short but non-empty file behind - which would otherwise be read back
+                    // as success and cached fresh forever.
                     var info = new FileInfo(outPath);
                     if (!info.Exists || info.Length == 0)
-                        throw new IOException("Save() produced no output"
-                            + (IndustrialPark.MessageBox.LastMessage == null
-                                ? " and said nothing through its dialog"
-                                : ": " + IndustrialPark.MessageBox.LastMessage));
+                        throw new IOException("Save() produced no output");
                     fields.Add("\"out_bytes\":" + info.Length);
                 }
             }
@@ -141,7 +152,15 @@ namespace BfbbConvert
         /// kind throws in its constructor. A bounding box is render metadata and is never
         /// serialized, so a stand-in unit cube is the honest value - the exact shape does
         /// not reach the output. One pass covers every such field, present or future,
-        /// instead of a guard at each site.</summary>
+        /// instead of a guard at each site.
+        ///
+        /// The six List&lt;Models.Triangle&gt; fields are the same problem in a different
+        /// dress: they are the triangleSource of every Dyna type (DynaPointer.cs:88 and its
+        /// neighbours), and RenderableDynaBase.CreateBoundingBox() dereferences it at :65
+        /// with no null guard - so a null cubeTriangles throws in the constructor and the
+        /// asset falls back to raw GameCube bytes. They get an empty list, not a shape:
+        /// that is what the vendor's own headless precedent does (ArchiveEditor.cs:21-32),
+        /// and an empty list ends the NRE without claiming to be geometry.</summary>
         private static void InitRendererGeometry()
         {
             var corners = new List<Vector3>();
@@ -151,8 +170,17 @@ namespace BfbbConvert
                         corners.Add(new Vector3(x, y, z));
 
             foreach (var field in typeof(SharpRenderer).GetFields(BindingFlags.Public | BindingFlags.Static))
-                if (field.FieldType == typeof(List<Vector3>) && field.GetValue(null) == null)
-                    field.SetValue(null, new List<Vector3>(corners));
+            {
+                if (!field.FieldType.IsGenericType
+                    || field.FieldType.GetGenericTypeDefinition() != typeof(List<>)
+                    || field.GetValue(null) != null)
+                    continue;
+
+                object fill = field.FieldType == typeof(List<Vector3>)
+                    ? new List<Vector3>(corners)
+                    : Activator.CreateInstance(field.FieldType);
+                field.SetValue(null, fill);
+            }
         }
 
         private static string JsonArray(IEnumerable<string> items)

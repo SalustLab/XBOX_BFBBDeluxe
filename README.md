@@ -13,29 +13,44 @@ is not a build system — it is a conversion pipeline with state: 248 HIPA archi
 against an independent reading of the Industrial Park sources.
 
 **Phase 1 complete — the gate passes.** The driver (`driver/`, built by `build.sh`)
-converts GameCube archives to Xbox, and `gate_phase1.py` asserts per archive that the
+retargets GameCube archives to Xbox: the container header, plus the new endianness for the
+types Industrial Park has classes for. `gate_phase1.py` asserts per archive that the
 output's asset count equals the input's, that `PLAT` reads `XB`/`Xbox`, that `PFLG` is
 `0x022A002E`, and that `PCNT` equals the parse. Over all 248 mod archives it reconciles
-the two independent readings of the residue:
+the two independent readings of the residue — occurrences counted once per archive, so a
+pair repeated inside one archive counts once:
 
 | | distinct pairs | occurrences |
 |---|---|---|
 | parser — unconvertible **and** absent from the retail tree | 2,151 | 3,811 |
-| + substitutable — absent from the mod, present in the retail tree | 5,249 | 29,954 |
-| + unlisted — no twin, and no type code hport can name it by | 24 | 31 |
-| **driver total** | **7,424** | **33,796** |
+| + substitutable — unconvertible, but present in the retail tree | 5,191 | 29,843 |
+| + unlisted — no twin, and no type code hport can name it by | 6 | 6 |
+| **driver total** | **7,348** | **33,660** |
 
 The parser's number is the irreducible core, and it holds: nothing it reports is missing
 at runtime, and every asset whose file code Industrial Park cannot convert is reported.
-Phase 3 should therefore budget **33,796** substitution occurrences, of which 29,954 have
-an Xbox twin to take. Separately, **183 assets across 108 archives** fail Industrial
-Park's own byte round-trip and fall back to raw passthrough without saying so — they
-appear in no residue list and deserve their own look before Phase 2 scales.
+
+**Nothing substitutes.** No code anywhere replaces an unconvertible asset with its retail
+twin — the `substitutable` row counts assets that *have* a twin to take, which is Phase 3
+work, not work already done. The driver's total measures the problem, not progress against
+it. Separately, **47 assets across 41 archives** fail Industrial Park's own byte round-trip
+and fall back to raw passthrough. They are not silent: each appears in its archive's
+`generic` and `leftover` lists and the gate prints the count. That figure was 183 until the
+renderer stand-in stopped leaving every Dyna constructor null — 136 of them were one gap in
+`InitRendererGeometry`, not a real incompatibility.
+
+**Phase 2 complete — the sweep has run.** All 248 archives converted, zero failed: 1.309 GiB
+of GameCube input became 1.316 GiB of output (**1.006×**, +7.8 MiB — the earlier "~1.55 GiB,
+alignment `0x20`→`0x800`" estimate was wrong twice over: per-payload alignment is `0x20` on
+both platforms, and the `0x800` is the file-level grid, `FORMAT.md` F14). `hport verify`
+re-parses every output and confirms each indexes exactly the assets its source did, that
+every length sits on the `0x800` grid, and that no output carries a `HIPB` chunk.
 
 Verification here is **structural only**: archive and section counts, not a running game.
 Nothing has been played on an emulator or a console yet — that is Phase 4 (`PLAN.md`).
 
-Next: **Phase 2**, the full sweep. Full specification in `PLAN.md`.
+Next: **Phase 3**, the residue — 2,151 distinct assets the retail tree cannot supply a twin
+for. Full specification in `PLAN.md`.
 
 ## Layout
 
@@ -46,10 +61,12 @@ Four artifacts, in layers. Each layer has exactly one job.
 | `FORMAT.md` | L0 | Byte-level truth about the `HIP`/`HOP` format. Every fact carries how it was measured. |
 | `ledger.jsonl` | L1/L2 | The only durable state store — 373 records, one JSON object per line. Nothing else holds state. |
 | `PLAN.md` | spec | The executable plan: context, measured facts, phases 0–5, risks. |
-| `hport.py` | driver | The tool. `scan`, `report`, `residual`, `--selftest` (Phase 0) and `convert` (Phase 1). |
+| `hport.py` | driver | The tool. `scan`, `report`, `residual`, `--selftest` (Phase 0), `convert` (Phase 1) and `verify`. |
 
-`verify` and `package` are named in the verb list but not yet implemented — they are
-Phases 4 and 5.
+`package` is named in the verb list but not yet implemented — that is Phase 5. `verify` was
+Phase 4's verb and is implemented early, because the Phase 2 sweep is unverifiable without
+it: `gate_phase1.py` re-parses the sample only, and `convert-log.jsonl` is a claim the driver
+makes about itself.
 
 ## Usage
 
@@ -63,6 +80,7 @@ python hport.py residual      # list the non-convertible assets, one per line
 python hport.py convert --archive ex/ex21.HIP   # one archive
 python hport.py convert --all --residue-only    # classify all 248, write no output
 python hport.py convert --all --timeout 900     # the full sweep (Phase 2)
+python hport.py verify                          # re-parse every output in out/
 
 python gate_phase1.py         # the Phase 1 gate (--fast skips the 248-archive sweep)
 bash build.sh                 # build IndustrialPark and the driver
@@ -108,7 +126,7 @@ The inputs — deliberately. Both are large, opaque binaries and both are
 - the retail Xbox tree (~3.2 GB)
 - the DELUXE mod's `files/` overlay
 
-The converted output (~1.55 GiB, Phase 2) is likewise ignored.
+The converted output (`out/`, 1.32 GiB after the Phase 2 sweep) is likewise ignored.
 
 They are inputs, not work product, and they are not ours to redistribute. Back
 them up separately — git is not a substitute for a backup here.

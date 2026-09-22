@@ -169,8 +169,9 @@ def check_residue(rels, base, per_archive, label="sample"):
       substitutable - unconvertible, present in the retail tree: Phase 3 takes the Xbox copy.
       unlisted    - unconvertible, absent from the retail tree, and not expressible in
                     hport's code model. Two kinds, both reported: parse-failure fallbacks
-                    (driver 'generic') and class inheritance (a real class IP still refuses,
-                    e.g. a BSP asset that inherits from AssetMODL).
+                    (driver 'generic') and class inheritance - a real class IP still
+                    refuses, e.g. a BSP asset, which is constructed as AssetJSP
+                    (ArchiveEditorFunctions.cs:814-816, the same case as AssetType.JSP).
     """
     log = load_log()
     runtime_distinct, parser_distinct = set(), set()
@@ -312,8 +313,13 @@ def main():
         check(f"[all] parser distinct == {len(hard)} (FORMAT.md F13)", distinct == hard)
         check(f"[all] parser occurrences == 3811 (FORMAT.md F13)", occurrences == 3811,
               f"got {occurrences}")
-        print(f"  [all] unlisted residue (no registry entry, parse-failure fallbacks): "
-              f"{len(unlisted)} pairs, e.g. {sorted(unlisted)[:3]}")
+        # The expected 6 is derived, not observed: ANIM 3 + PLAT 2 + BSP 1, each a real
+        # class IP refuses that the retail tree has no twin for. It read 24 until the
+        # renderer stand-in stopped leaving every Dyna constructor null - 18 DYNA were
+        # parse-failure fallbacks wearing the costume of class refusals.
+        check("[all] unlisted residue == 6 (ANIM 3, PLAT 2, BSP 1)",
+              len(unlisted) == 6,
+              f"got {len(unlisted)}: {sorted(unlisted)}")
 
     bad = [r for r in _results if not r[1]]
     print(f"\nGATE {'PASS' if not bad else 'FAILED'} - {len(_results) - len(bad)}/{len(_results)} checks")

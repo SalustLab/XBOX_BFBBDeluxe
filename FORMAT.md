@@ -18,6 +18,7 @@ Target: `SpongeBob SquarePants: Battle for Bikini Bottom` (Heavy Iron), GameCube
 | F1 | The base tree is **Xbox retail US** — `PLAT` = `XB`/`Xbox` across 121/121 archives; `default.xbe` title `0x5451001a`, cert `2003-10-02` | `hport scan` + `hport report` (`PLAT` column); XBE parsed at offset 0x118 (cert addr) |
 | F2 | The mod is **GameCube** — `PLAT` = `GC`/`GameCube` across 248/248 valid archives | same |
 | F6 | The platform discriminator is the **`PLAT`** chunk (literal strings), **not** `PFLG` | `Section_PLAT.GetPlatform()` in Industrial Park: `"XB"`/`"BX"`/`"Xbox"` → Xbox, `"GC"`/`"GameCube"` → GameCube, otherwise it throws |
+| F14 | Archive **length lies on a different alignment grid per platform**: every retail Xbox archive has a length that is a multiple of `0x800`, and no GameCube source is. The writer targets that grid (`finalAlignment = GameCube ? 0x20 : 0x800`, F8), so a converted archive whose length is off it is a truncated or partial write — which is why `hport verify` checks it | sizes in `ledger.jsonl` after `hport scan`: 121/121 retail and 0/248 GameCube |
 
 ```
 PLAT (big-endian): tag(4) | size(u32) | ["XB\0\0"]["Xbox\0\0"]["NTSC\0\0"]["US Common\0"]["Sponge Bob\0\0"]
@@ -112,6 +113,42 @@ Verification of both facts:
 python hport.py --selftest      # PCNT vs parse on 5 files + presence of F11
 ```
 
+### Payload addressing and `ADBG.alignment` (F15/F16, measured 2026-09-22)
+
+| # | fact | how it was measured |
+|---|---|---|
+| F15 | **`fileOffset` at `AHDR+16` is an absolute file position** — not an offset into the payload region — and `fileSize` at `+20` excludes the padding that follows the payload. The u32 at `AHDR+8` is the `assetID`: unique within an archive | slicing at those offsets yields well-formed RenderWare sections (MODL starts `0x10`/Clump, RWTX `0x16`/TexDictionary); `AHDR+8` distinct in 550/550 entries of `out/boot.HIP` |
+| F16 | **`ADBG.alignment` (at `ADBG+8`) is platform- *and* type-dependent**, and is `0` for most types on **both** platforms. GameCube records `0x20` where Xbox records `0x800` for the sound/stream family (`SND `, `SNDS`); `DYNA` records `-1`. **The `0x800` is therefore not only the file-level grid** | `boot.HIP` mod 17×`0x20` → out 17×`0x800`; `sp/spsc.HOP` 84×`0x20` → 84×`0x800`; retail `boot.HIP` 9×`0x800`; every other type `0` in all three trees |
+
+```python
+def entries(path):                      # F15 + F16 in one pass
+    d = open(path, "rb").read()
+    i = 0
+    while True:
+        i = d.find(b"AHDR", i)
+        if i < 0:
+            return
+        sz = int.from_bytes(d[i+4:i+8], "big")
+        if 0x20 <= sz <= 0x800:
+            j = d.find(b"ADBG", i + 8, i + 8 + sz)
+            yield (d[i+12:i+16].decode("latin-1"),        # type
+                   int.from_bytes(d[i+8:i+12], "big"),    # assetID
+                   int.from_bytes(d[i+16:i+20], "big"),   # fileOffset   (absolute)
+                   int.from_bytes(d[i+20:i+24], "big"),   # fileSize     (no padding)
+                   int.from_bytes(d[j+8:j+12], "big"))    # ADBG.alignment
+        i += 8
+```
+
+**A reader that trusts `ADBG.alignment` for the *applied* padding is wrong twice over:**
+the field is `0` — not `0x20` — for most types, and where it is not `0` it differs per
+platform. `hport compare` reads `fileOffset`/`fileSize` only and pads nothing.
+
+> This corrects a claim that stood in `PLAN.md` and `NEXT_PHASE.md` until 2026-09-22:
+> *"per-payload alignment is `0x20` on both platforms — the `0x800` is the file-level
+> grid."* The value that reaches the file is `0` for most types, and `0x20`/`0x800`
+> (per platform) for the sound family.
+
+
 ## 5. What does not convert
 
 | # | fact | how it was measured |
@@ -135,9 +172,10 @@ the **source**, not against the running tool; extracting the real list at runtim
 Phase 1's job.
 
 **Distinct ≠ workload.** The 2,151 counts *distinct* pairs — `hard` is a `set` in
-`view_report`. Summed **per archive**, the substitution workload is **3,811
-occurrences**, 1.77× larger. Phase 3 budgets per occurrence; 2,151 is the metric
-for validating the parser.
+`view_report`. Counted once per archive, the residue is **3,811 occurrences**, 1.77×
+larger. Phase 3 budgets per occurrence; 2,151 is the metric for validating the parser.
+Neither number is a count of substitutions: no substitution code exists (`PLAN.md` P2), so
+both measure the size of the problem, not progress against it.
 
 Verify the distinct count with `hport report` (the `NON-CONVERTIBLE` line) and
 `hport residual | wc -l` (must be 2,151).
@@ -198,7 +236,7 @@ an empty asset, not an external pointer. This reads every archive (~3.2 GB), so 
 is deliberately **not** part of `--selftest`.
 
 **Numbering.** `F`-numbers belong to this file and form a single contiguous series,
-**F1–F13** — every number means exactly one thing. `PLAN.md`'s conversion and tooling
+**F1–F16** — every number means exactly one thing. `PLAN.md`'s conversion and tooling
 facts use a separate **`P`** series (P1–P6), so the two documents can be cited side by
 side without ambiguity. `hport.py:29` used to read `"SNDS added in F12"`, a fact
 number that never existed; the SNDS fact is part of **F9** and the citation has been
