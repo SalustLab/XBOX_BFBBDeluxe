@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-hport - pipeline de port do BFBB DELUXE (GameCube) -> Xbox.
+hport - port pipeline for BFBB DELUXE (GameCube) -> Xbox.
 
-Sistema completo: PLAN.md.  Fatos de formato e como foram medidos: FORMAT.md.
-Estado duravel: ledger.jsonl (L1/L2). Nenhum outro arquivo guarda estado.
+Full system: PLAN.md.  Format facts and how they were measured: FORMAT.md.
+Durable state: ledger.jsonl (L1/L2). No other file stores state.
 
-Verbos: scan | convert | residual | verify | package | report
-Fase 0 implementa: scan | report | --selftest
+Verbs: scan | convert | residual | verify | package | report
+Phase 0 implements: scan | report | --selftest
 """
 import argparse
 import json
@@ -14,30 +14,30 @@ import os
 import sys
 from collections import Counter, defaultdict
 
-# ---------------------------------------------------------------- constantes
+# ---------------------------------------------------------------- constants
 
 GAME_ROOT = r"E:\Downloads\Nickelodeon SpongeBob SquarePants - Battle for Bikini Bottom (USA)"
 MOD_ROOT = os.path.join(GAME_ROOT, "Battle for Bikini Bottom DELUXE [1.0.3]", "files")
 WORKDIR = r"E:\Downloads\BFBB-DELUXE-Xbox-Port"
 LEDGER = os.path.join(WORKDIR, "ledger.jsonl")
 
-# Diretorios do GAME_ROOT que nao pertencem ao jogo (nunca escanear/empacotar).
+# Directories under GAME_ROOT that do not belong to the game (never scan/package).
 NOT_GAME = {"Battle for Bikini Bottom DELUXE [1.0.3]", "CLAUDE.md", "BFBB-DELUXE-Xbox-Port"}
 
 # FORMAT.md F9 - Industrial Park, ArchiveEditorFunctions.GetUnconvertableAssets().
-# ATENCAO: varios codigos tem espaco a direita (FORMAT.md F11).
-# SNDS adicionado em F12: mapeia para AssetSound (amostra de som), junto com 'SND '.
+# WARNING: several type codes carry a trailing space (FORMAT.md F11).
+# SNDS added in F12: maps to AssetSound (sound sample), alongside 'SND '.
 UNCONVERTIBLE = {"MODL", "RWTX", "SND ", "SNDS", "SNDI", "JSP ", "JSPI", "GENR"}
 
 ARCHIVE_EXT = (".hip", ".hop")
 
 
 # ------------------------------------------------------------------- parser
-# Layout derivado em FORMAT.md F10 - validado contra PCNT nos dois sentidos.
+# Layout derived in FORMAT.md F10 - validated against PCNT in both directions.
 
 
 def parse_assets(data):
-    """(tipo, nome) de cada asset indexado no archive. Le o par AHDR+ADBG."""
+    """(type, name) of every asset indexed in the archive. Reads the AHDR+ADBG pair."""
     out = []
     i = 0
     while True:
@@ -61,7 +61,7 @@ def parse_assets(data):
 
 
 def parse_chunks(data, limit=0x400):
-    """PLAT / PVER / PFLG / PCNT do cabecalho. PLAT e o discriminador (F6)."""
+    """PLAT / PVER / PFLG / PCNT from the header. PLAT is the discriminator (F6)."""
     head = data[:limit]
 
     def u32(tag):
@@ -80,7 +80,7 @@ def parse_chunks(data, limit=0x400):
 
 
 def walk_archives(root, skip=()):
-    """Rel paths (com / ) dos .HIP/.HOP sob root."""
+    """Rel paths (using /) of the .HIP/.HOP files under root."""
     for dp, _, fs in os.walk(root):
         for f in fs:
             if not f.lower().endswith(ARCHIVE_EXT):
@@ -119,7 +119,7 @@ def save_ledger(recs):
 
 
 def scan_tree(tree, root, recs, skip=(), force=False):
-    """Preenche/atualiza registros. Pula inalterado por (size, mtime) - F3 do PLAN."""
+    """Fill/update records. Skips unchanged files by (size, mtime) - PLAN F3."""
     seen = set()
     n_parsed = n_skipped = 0
     for path, rel in walk_archives(root, skip):
@@ -151,7 +151,7 @@ def scan_tree(tree, root, recs, skip=(), force=False):
         n_parsed += 1
         if n_parsed % 25 == 0:
             print(f"  ... {tree}: {n_parsed} parsed", file=sys.stderr)
-    # remove registros de arquivos que sumiram
+    # drop records for files that disappeared
     for key in [k for k in recs if recs[k]["tree"] == tree and k not in seen]:
         del recs[key]
     return n_parsed, n_skipped
@@ -161,11 +161,11 @@ def scan_tree(tree, root, recs, skip=(), force=False):
 
 
 def is_valid(r):
-    """Archive real: tem conteudo e PLAT resolvido.
+    """A real archive: has content and a resolved PLAT.
 
-    Falso para os 4 arquivos de 0 byte deixados nas pastas de trabalho do autor
-    (gl/New Folder/, gl/Working/) - nao sao assets do jogo, nao devem ser
-    convertidos nem empacotados. Derivado, nao armazenado: nada a migrar.
+    False for the 4 zero-byte files left behind in the author's working folders
+    (gl/New Folder/, gl/Working/) - they are not game assets and must be neither
+    converted nor packaged. Derived, not stored: nothing to migrate.
     """
     return r["size"] > 0 and bool(r["plat"])
 
@@ -235,7 +235,7 @@ def view_residual(recs):
 
 
 def selftest():
-    """PLAN Fase 0: reproduz os fatos F10/F11 desta sessao. Falha = parser quebrou."""
+    """PLAN Phase 0: reproduces facts F10/F11 of this session. Failure = parser broke."""
     checks = [
         (os.path.join(GAME_ROOT, "hb", "hb00.HIP"), 21),
         (os.path.join(GAME_ROOT, "gl", "gl01.HIP"), 1873),
@@ -254,7 +254,7 @@ def selftest():
         print(f"  [{'ok' if ok else 'FAIL'}] {os.path.basename(path):12s} "
               f"parse={got:>5} pcnt={pcnt:>5} esperado={want}")
 
-    # F11: tipos com espaco a direita existem mesmo
+    # F11: type codes with a trailing space really do exist
     with open(os.path.join(MOD_ROOT, "mn", "mnu4.HIP"), "rb") as fh:
         types = {t for t, _ in parse_assets(fh.read())}
     spaced = sorted(t for t in types if t.endswith(" "))

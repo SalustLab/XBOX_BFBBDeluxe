@@ -1,0 +1,28 @@
+# Inputs are never versioned: the retail Xbox tree (~3.2 GB) and the DELUXE mod's
+# `files/` overlay live as siblings of this repo, are read-only, and are not ours
+# to redistribute. Converted output (Phase 2, ~1.55 GiB) is ignored the same way.
+
+# Converted / packaged output
+/out/
+/converted/
+/package/
+/build/
+
+# Engine archives and console blobs — opaque, hundreds of MB each
+*.HIP
+*.HOP
+*.xbe
+*.xmv
+*.bik
+*.sdf
+
+# Python
+__pycache__/
+*.pyc
+
+# Scratch
+*.log
+*.tmp
+
+# ledger.jsonl is deliberately NOT ignored — it is the durable state and the
+# whole reason this repository exists.
