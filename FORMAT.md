@@ -185,6 +185,33 @@ Verify the distinct count with `hport report` (the `NON-CONVERTIBLE` line) and
 > count it as non-convertible, because I have not verified that it is the same
 > type. This is the one question in this section still open.
 
+### What the residue actually contains (F17–F19, measured 2026-09-22)
+
+`python hport.py classify --tsv tmp/classify.tsv` reads every unconvertible
+payload and reports what it is. `hport.py` is the reference parser.
+
+| # | fact | how it was measured |
+|---|---|---|
+| F17 | **`RWTX` is not a version-word flip — the raster format differs per platform.** On `b1/b101.HOP::Particle_cloud` both sides are 64×64 with one mip level, but the GameCube one is **8-bit paletted** (bitDepth 8, rasterType 9, compression 2, 16-bit palette) at 4,792 B while the retail Xbox one is **32-bit RGBA** (bitDepth 32, rasterType 4, compression 0) at 16,552 B — **3.454×**. No amount of endianness work turns one into the other; it is a re-encode | `hport classify`; the fixture's TextureNative sections read 4740 and 16500 bytes |
+| F18 | **The residue is not uniform per type.** MODL: 12,422 `0x1003ffff` (85.7%) · 2,057 `0x1400ffff` (14.2%) · 9 `0x0c02ffff`; of the GameCube-versioned, **10** carry a `NativeDataPLG_0510` chunk. RWTX: 12,899 `0x1003ffff` (99.7%) · 21 empty · 9 `0x1c02000a` · 3 `0x1004ffff`. By raster: **depth 4 / rasterType 14 = 10,134 (78.5%)**, depth 8 / type 9 = 2,336 (18.1%), depth 32 / type 6 = 289, depth 16 = 152. Only 20 distinct resolutions exist, 128×128 and 64×64 covering 11,099 | `hport classify --tsv`; counts are occurrences, deduplicated once per archive as F13 defines them |
+| F19 | **RenderWare section headers are little-endian on BOTH platforms, while the struct inside follows the platform.** Header `type\|length\|version`, length excluding the 12-byte header. The `TextureNative` raster struct is big-endian on GameCube and little-endian on Xbox — the vendor's `Shared.Switch` reverses every GC read. This refines F8 from the container into the payload | `Particle_cloud`: header reads `0x12ac` for 4,792 B and `0x409c` for 16,552 B; GC width bytes `00 40` are 64, the same bytes little-endian would be 16,384 |
+
+Two corrections to what the handoff asserted, both from the same run:
+
+- **`Extension_0003` and `NativeDataPLG_0510` are C# class names, not byte
+  markers.** They live in `RenderWareFile/Sections/`. Searching the ASCII for
+  them across 4,840 sampled MODL payloads returns **zero**; detection is a real
+  section walk (`rw_sections`), and `0x03` must be read with its parent — it is a
+  *Frame* under a FrameList (`0x0E`) and an *Extension* under a Clump or Geometry.
+  A walker that conflates them reports frames as extension chunks.
+- **Only 10 MODL occurrences are native**, not the 1,178 the handoff's framing
+  implied. The version word, not a native-data hunt, is what separates the bulk:
+  2,057 are already Xbox-shaped and need nothing.
+
+Verify with `hport.py --selftest` (asserts the F17 raster on the fixture and that
+both MODL dialects are reachable) and `hport classify` re-run — identical output,
+since the verb is read-only.
+
 ## 6. `.HIP` and `.HOP` are INDEPENDENT archives
 
 | # | fact | how it was measured |

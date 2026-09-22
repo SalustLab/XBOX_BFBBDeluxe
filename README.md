@@ -49,8 +49,31 @@ every length sits on the `0x800` grid, and that no output carries a `HIPB` chunk
 Verification here is **structural only**: archive and section counts, not a running game.
 Nothing has been played on an emulator or a console yet — that is Phase 4 (`PLAN.md`).
 
-Next: **Phase 3**, the residue — 2,151 distinct assets the retail tree cannot supply a twin
-for. Full specification in `PLAN.md`.
+**Phase 3 started — with a measurement, not a conversion.** The handoff ordered the residue
+by return; `hport classify` (new, read-only) now reads every unconvertible payload and reports
+what it actually is, because three of the handoff's premises did not survive contact with the
+bytes (`FORMAT.md` F17–F19):
+
+| measured | |
+|---|---|
+| MODL 14,488 occ | 12,422 GameCube · **2,057 already Xbox** · 9 other · **10 native** |
+| RWTX 12,932 occ | 12,899 GameCube · 21 empty · 12 other |
+| RWTX by raster | **depth 4 / type 14 = 10,134 (78.5%)** · depth 8 / type 9 = 2,336 (18.1%) |
+| RWTX shapes | only 20 distinct resolutions; 128×128 and 64×64 cover 11,099 |
+| generic fallbacks | 47 occurrences in 41 archives — matching the handoff exactly |
+
+Three premises were wrong: **RWTX is not a version-word flip** (GameCube ships 8-bit paletted
+and 4-bit compressed where retail Xbox ships 32-bit RGBA — the sampled pair differs 3.454×);
+**`Extension_0003`/`NativeDataPLG_0510` are C# class names, not byte markers** (zero ASCII hits
+across 4,840 sampled payloads); and **txdgen is on disk and accepts `XBOX`** but hardcodes
+`targetVersion=VC`, so it cannot emit the 3.5.0.0 word this port needs.
+
+**Decisions taken:** RWTX goes through a Python transcoder (the target struct is defined by
+6,253 retail Xbox payloads already in the tree), and **nothing substitutes** — the 11,015
+`identical` occurrences are already byte-correct and replacing `differs` would overwrite the
+mod's own content with retail. Converting is the next step; this one only measured.
+
+Next: the RWTX transcode, then MODL. Full specification in `PLAN.md`.
 
 ## Layout
 
@@ -61,7 +84,7 @@ Four artifacts, in layers. Each layer has exactly one job.
 | `FORMAT.md` | L0 | Byte-level truth about the `HIP`/`HOP` format. Every fact carries how it was measured. |
 | `ledger.jsonl` | L1/L2 | The only durable state store — 373 records, one JSON object per line. Nothing else holds state. |
 | `PLAN.md` | spec | The executable plan: context, measured facts, phases 0–5, risks. |
-| `hport.py` | driver | The tool. `scan`, `report`, `residual`, `--selftest` (Phase 0), `convert` (Phase 1) and `verify`. |
+| `hport.py` | driver | The tool. `scan`, `report`, `residual`, `--selftest` (Phase 0), `convert` (Phase 1), `verify`, and the two read-only Phase 3 verbs `compare` and `classify`. |
 
 `package` is named in the verb list but not yet implemented — that is Phase 5. `verify` was
 Phase 4's verb and is implemented early, because the Phase 2 sweep is unverifiable without
@@ -81,6 +104,9 @@ python hport.py convert --archive ex/ex21.HIP   # one archive
 python hport.py convert --all --residue-only    # classify all 248, write no output
 python hport.py convert --all --timeout 900     # the full sweep (Phase 2)
 python hport.py verify                          # re-parse every output in out/
+python hport.py compare                         # mod payload vs retail twin (Phase 3)
+python hport.py classify                        # what each residue payload IS (Phase 3)
+python hport.py classify --tsv tmp/classify.tsv # ...with the per-occurrence detail
 
 python gate_phase1.py         # the Phase 1 gate (--fast skips the 248-archive sweep)
 bash build.sh                 # build IndustrialPark and the driver
@@ -144,15 +170,20 @@ them up separately — git is not a substitute for a backup here.
 
 ## Open risks
 
-Two of these decide the real schedule, and neither is solved:
+One decides the real schedule, and it is not solved:
 
-- **706 `RWTX` textures.** Magic.TXD has no documented CLI, so the obvious tool is
-  not scriptable. Substituting from the retail tree covers 67.6% of them; the rest
-  is manual GUI work, or an unverified experiment (rewrite the RW version word
-  `0x1003FFFF`→`0x1400FFFF` after running txdgen with `targetPlatform=XBOX`).
-- **1178 `MODL` models.** Custom DFF is portable; native GameCube DFF is not.
-  Detection must go through `Extension_0003`/`NativeDataPLG_0510`, not through
-  Industrial Park's `isNativeData`, which is always false in headless mode.
+- **`RWTX` — 12,911 occurrences.** Not a tooling problem: txdgen is bundled and does
+  accept `targetPlatform=XBOX`, it simply hardcodes `targetVersion=VC` and so cannot
+  emit RW 3.5.0.0 (`PLAN.md` P4). It is a **re-encode**, in two formats — depth 4 /
+  rasterType 14 (CMPR) at 78.5% and depth 8 / rasterType 9 (paletted) at 18.1% — across
+  up to 10 mip levels and only 20 distinct resolutions. The target struct is defined by
+  the 6,253 retail Xbox payloads in the tree. Route decided: a Python transcoder
+  (`PLAN.md` Phase 3).
+- **`MODL` — 12,422 GameCube-versioned.** Custom DFF is portable; the **10** that carry
+  a `NativeDataPLG_0510` chunk are not. The other 2,057 are already Xbox-shaped and
+  need nothing. Detection is a real RenderWare section walk — the markers are C#
+  class names, not strings in the file, and `0x03` is a *Frame* under a FrameList but
+  an *Extension* under a Clump, so the walk must carry its parent.
 
 `PLAN.md` lists the rest. The three facts where `FORMAT.md` and `PLAN.md` used to
 disagree are closed in both documents now (`PLAN.md`:199), which is also where the two

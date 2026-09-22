@@ -6,15 +6,18 @@ Full system: PLAN.md.  Format facts and how they were measured: FORMAT.md.
 Durable state: ledger.jsonl (L1/L2). No other file stores state; convert-log.jsonl
 is a derived cache - losing it costs time, not truth.
 
-Verbs: scan | convert | residual | verify | compare | package | report
-Implemented: scan | report | residual | convert | verify | compare | --selftest
-Phases: 0 = scan/report/selftest, 1 = convert, 3 = compare (measure-only), 4 = verify
-        (done early - the Phase 2 sweep is unverifiable without it), 5 = package
+Verbs: scan | convert | residual | verify | compare | classify | package | report
+Implemented: scan | report | residual | convert | verify | compare | classify
+             | --selftest
+Phases: 0 = scan/report/selftest, 1 = convert, 3 = compare + classify (both
+        measure-only), 4 = verify (done early - the Phase 2 sweep is unverifiable
+        without it), 5 = package
 """
 import argparse
 import array
 import json
 import os
+import struct
 import subprocess
 import sys
 import time
@@ -98,6 +101,86 @@ def parse_chunks(data, limit=0x400):
         sz = int.from_bytes(head[i + 4:i + 8], "big")
         plat = [p.decode("latin-1") for p in head[i + 8:i + 8 + sz].split(b"\x00") if p]
     return {"plat": plat, "pflg": u32(b"PFLG"), "pver": u32(b"PVER"), "pcnt": u32(b"PCNT")}
+
+
+# ------------------------------------------------------- RenderWare payloads
+# The unconvertible families carry RenderWare data inside their AHDR payload:
+# MODL is a Clump (0x10), RWTX a TextureDictionary (0x16). Section ids are the
+# vendor's (RenderWareFile/Sections/Enums/Section.cs).
+
+RW_STRUCT = 0x01
+RW_EXTENSION = 0x03
+RW_FRAME_LIST = 0x0E
+RW_GEOMETRY = 0x0F
+RW_CLUMP = 0x10
+RW_TEXTURE_NATIVE = 0x15
+RW_TEXTURE_DICT = 0x16
+RW_NATIVE_DATA_PLG = 0x510
+
+# NativeDataStruct_0001's platformType. The vendor enum calls 5 PLATFORM_OPENGL
+# and 8 PLATFORM_XBOX, but BFBB's retail Xbox textures measure 5 - the same
+# shared read branch (TextureNativeStruct_0001.cs:62), so both are treated alike.
+RW_PLAT_XBOX = (5, 8)
+RW_PLAT_GC = 0x06000000
+
+RW_VERSION_GC = 0x1003FFFF
+RW_VERSION_XBOX = 0x1400FFFF
+
+
+def payload(data, off, size):
+    """Bounds-checked payload slice, or None when the extent runs past EOF.
+
+    The extents are F15's: absolute fileOffset, fileSize excluding padding, so a
+    slice at them is the payload itself. compare() slices inline at :580 and :617
+    and is left alone - it is verified and passing.
+    """
+    if off < 0 or size < 0 or off + size > len(data):
+        return None
+    return data[off:off + size]
+
+
+def rw_sections(buf, parent=None, depth=0, base=0):
+    """(depth, type, length, offset, parent) for every RenderWare section in buf.
+
+    Offsets are absolute within `buf` - the recursion carries `base` rather than
+    reporting sub-buffer-relative ones, so a caller can slice with them directly.
+
+    The header is little-endian `type|length|version` on BOTH platforms (F19), and
+    length EXCLUDES the 12-byte header - measured on b1/b101.HOP::Particle_cloud,
+    whose dictionary header reads 0x12ac for a 4,792-byte payload and whose retail
+    twin reads 0x409c for 16,552.
+
+    `parent` is load-bearing, not decoration: type 0x03 is a Frame under a
+    FrameList (0x0E) and an Extension under a Clump or Geometry. A walker that
+    reads it as Extension everywhere reports frames as extension chunks - which is
+    how an earlier survey invented a non-empty-Extension distribution that does
+    not exist.
+    """
+    out = []
+    off = 0
+    while off + 12 <= len(buf):
+        typ, ln, _ver = struct.unpack("<III", buf[off:off + 12])
+        end = off + 12 + ln
+        if end > len(buf):      # a truncated tail is not a section
+            break
+        out.append((depth, typ, ln, base + off, parent))
+        if ln and depth < 4:
+            out.extend(rw_sections(buf[off + 12:end], typ, depth + 1, base + off + 12))
+        off = end
+    return out
+
+
+def rw_child(buf, typ, parent):
+    """Content offset (past the 12-byte header) of the first `typ` under `parent`.
+
+    Scoped by parent because the callers navigate a known nesting - dictionary ->
+    texture -> struct - and a parent-blind search would return an unrelated Struct
+    out of a different branch of the same clump.
+    """
+    for _d, t, _ln, off, par in rw_sections(buf):
+        if t == typ and par == parent:
+            return off + 12
+    return None
 
 
 # ------------------------------------------------------------------- ledger
@@ -672,6 +755,192 @@ def compare(recs, args):
     return 0
 
 
+# ------------------------------------------------------------------ residue
+# Phase 3, measurement only. The handoff ordered the residue by return; this reads
+# each unconvertible payload and reports what it IS, so the work is sized from
+# bytes rather than from the handoff's premises. Three of those did not survive
+# contact with the data - see FORMAT.md F17/F18 and NEXT_PHASE.md's correction
+# note. Writes nothing, and touches neither the ledger nor the convert log.
+
+
+def rw_texture_info(buf):
+    """Raster facts of an RWTX payload, or None when it is not a readable TXD.
+
+    Layout taken from the vendor's own definition (RenderWareFile,
+    TextureNativeStruct_0001.cs - a Getter), then confirmed byte-for-byte against
+    b1/b101.HOP::Particle_cloud in both trees:
+
+        payload -> TextureDictionary(0x16)
+                     -> TextureNative(0x15)
+                          -> Struct(0x01) : platformType, then the raster fields
+
+    The two branches read different fields, which is why the offsets differ:
+
+        platformType 5 / 8 (Xbox, PC)  width, height as LE u16 at +80, +82
+                                       bitDepth +84, mips +85, type +86, comp +87
+                                       and only for type 5, a totalMipMapDataSize
+                                       at +88 (16384 for the retail 64x64 sample)
+        platformType 0x06000000 (GC)   width, height as BE u16 at +92, +94
+                                       bitDepth +96, mips +97, type +98, comp +99
+
+    The GC side is big-endian throughout: the vendor's Shared.Switch reverses every
+    read there, so a GC field is simply the big-endian reading of the same bytes -
+    and byteswapping is NOT a conversion (F7), it is how the source stores them.
+    """
+    if len(buf) < 12 or struct.unpack_from("<I", buf, 0)[0] != RW_TEXTURE_DICT:
+        return None
+    if rw_child(buf, RW_TEXTURE_NATIVE, RW_TEXTURE_DICT) is None:
+        return None
+    st = rw_child(buf, RW_STRUCT, RW_TEXTURE_NATIVE)
+    if st is None or st + 4 > len(buf):
+        return None
+
+    plat = struct.unpack_from("<I", buf, st)[0]
+    if plat in RW_PLAT_XBOX:
+        if st + 88 > len(buf):
+            return None
+        w, h = struct.unpack_from("<HH", buf, st + 80)
+        depth, mips, rt, comp = buf[st + 84], buf[st + 85], buf[st + 86], buf[st + 87]
+    elif plat == RW_PLAT_GC:
+        if st + 100 > len(buf):
+            return None
+        w, h = struct.unpack_from(">HH", buf, st + 92)
+        depth, mips, rt, comp = buf[st + 96], buf[st + 97], buf[st + 98], buf[st + 99]
+    else:
+        return None
+
+    return {"version": struct.unpack_from("<I", buf, 8)[0], "platform": plat,
+            "w": w, "h": h, "bitDepth": depth, "mips": mips, "type": rt,
+            "compression": comp}
+
+
+def rw_residue_class(typ, buf):
+    """(class, detail) for one unconvertible payload, read from its own bytes.
+
+    RWTX  xbox-direct   platformType 5/8 - already Xbox-shaped, nothing to do
+          gc-paletted   index + palette; the re-encode Phase 3 has to write
+          gc-direct     GC-versioned but not paletted
+    MODL  xbox          root version 0x1400ffff - already Xbox-shaped
+          gc-native     carries a NativeDataPLG (0x510) chunk: platform-native
+                        geometry, which Industrial Park cannot rebuild at all
+          gc-custom     GC version, no native chunk - portable in principle
+    """
+    if not buf:
+        # Not a parse failure: compare() classes these as 'zero' too. The writer's
+        # layer-tail rule keys on data.Length != 0 (HipFile.cs:389), so an empty
+        # payload is a distinct finding and must not be folded into 'unparsed'.
+        return "empty", ""
+    if typ == "RWTX":
+        info = rw_texture_info(buf)
+        if info is None:
+            return "unparsed", ""
+        cls = ("xbox-direct" if info["platform"] in RW_PLAT_XBOX
+               else "gc-paletted" if info["bitDepth"] <= 8 else "gc-direct")
+        return cls, (f"0x{info['version']:08x} {info['w']}x{info['h']} "
+                     f"depth={info['bitDepth']} mips={info['mips']} "
+                     f"type={info['type']} comp={info['compression']}")
+    if typ == "MODL":
+        if len(buf) < 12:
+            return "unparsed", ""
+        secs = rw_sections(buf)
+        if not secs or secs[0][1] != RW_CLUMP:
+            return "unparsed", ""
+        ver = struct.unpack_from("<I", buf, 8)[0]
+        if ver == RW_VERSION_XBOX:
+            return "xbox", f"0x{ver:08x}"
+        if any(t == RW_NATIVE_DATA_PLG for _d, t, _l, _o, _p in secs):
+            return "gc-native", f"0x{ver:08x} NativeDataPLG_0510"
+        return "gc-custom", f"0x{ver:08x}"
+    return "n/a", ""
+
+
+def classify_residue(recs, args):
+    """Phase 3 verb, read-only. Exit 2 when an extent cannot be trusted."""
+    if not os.path.isdir(MOD_ROOT):
+        print(f"classify: input tree missing: {MOD_ROOT}", file=sys.stderr)
+        return 2
+
+    todo = sorted((r for r in recs.values() if r["tree"] == "mod" and is_valid(r)),
+                  key=lambda r: r["rel"])
+    per_type = defaultdict(Counter)
+    pairs = defaultdict(set)
+    blanks = Counter()
+    detail = []
+    n_files = n_occ = 0
+    for rec in todo:
+        rel = rec["rel"]
+        with open(os.path.join(MOD_ROOT, rel), "rb") as fh:
+            data = fh.read()
+        entries = parse_entries(data)
+        err = check_scan(data, rel, entries)
+        if err:
+            print(f"classify: {err}", file=sys.stderr)
+            return 2
+        n_files += 1
+        seen = set()
+        for t, n, off, size in entries:
+            if t not in UNCONVERTIBLE:
+                continue
+            pair = f"{t}:{n}"
+            if pair in seen:        # occurrences are counted once per archive
+                continue
+            seen.add(pair)
+            raw = payload(data, off, size)
+            if raw is None:
+                print(f"classify: {rel}: {pair} payload {off}+{size} runs past EOF",
+                      file=sys.stderr)
+                return 2
+            cls, det = rw_residue_class(t, raw)
+            per_type[t][cls] += 1
+            pairs[(t, cls)].add(pair)
+            if cls == "unparsed":
+                blanks[pair] = det or rel
+            n_occ += 1
+            if args.tsv:
+                detail.append(f"{rel}\t{pair}\t{t}\t{cls}\t{len(raw)}\t{det}")
+
+    print(f"classify: {n_occ} residue occurrences over {n_files} mod archives")
+    print()
+    print(f"{'type':6s} {'occ':>7} {'distinct':>9}   class")
+    for t in sorted(per_type, key=lambda x: (-sum(per_type[x].values()), x)):
+        for cls in sorted(per_type[t], key=lambda c: (-per_type[t][c], c)):
+            print(f"{t:6s} {per_type[t][cls]:>7} {len(pairs[(t, cls)]):>9}   {cls}")
+    print(f"{'TOTAL':6s} {sum(sum(c.values()) for c in per_type.values()):>7} "
+          f"{len({p for s in pairs.values() for p in s}):>9}")
+    if blanks:
+        print(f"  ! {len(blanks)} pair(s) could not be walked, e.g. "
+              f"{sorted(blanks)[0]} ({blanks[sorted(blanks)[0]]})")
+
+    # The 47 silent round-trip fallbacks: AddAssetToDictionary re-serializes every
+    # asset at load and byte-compares it, demoting a mismatch to AssetGeneric with
+    # no dialog and no ParseErrors entry (ArchiveEditorFunctions.cs:712-747). The
+    # log is append-only, so last-wins - summing every record ever written counts
+    # each re-run again.
+    log = load_convert_log()
+    gen, arches = Counter(), set()
+    for key, entry in log.items():
+        items = set(entry.get("generic") or [])
+        if not items:
+            continue
+        arches.add(entry.get("rel") or key)
+        for item in items:
+            gen[item.split(":", 1)[0]] += 1
+    print()
+    print(f"generic fallbacks: {sum(gen.values())} occurrences in {len(arches)} archives")
+    for code, c in gen.most_common():
+        print(f"   {code:6s} {c:>4}")
+
+    if args.tsv:
+        path = os.path.abspath(args.tsv)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("mod_rel\tpair\ttype\tclass\tsize\tdetail\n")
+            for row in detail:
+                fh.write(row + "\n")
+        print(f"\ntsv: {path} ({len(detail)} rows)")
+    return 0
+
+
 # ------------------------------------------------------------------ selftest
 
 
@@ -709,6 +978,31 @@ def selftest():
     ok = sw16 == bytes([2, 1, 4, 3]) and sw32 == bytes([4, 3, 2, 1])
     print(f"  [{'ok' if ok else 'FAIL'}] byteswap: "
           f"sw16={sw16.hex() if sw16 else None} sw32={sw32.hex() if sw32 else None}")
+    bad += 0 if ok else 1
+
+    # Phase 3 classifier. Both fixtures are measured facts (F17/F18): a failure
+    # here means the classifier is reading the wrong field, not a different game.
+    with open(os.path.join(MOD_ROOT, "b1", "b101.HOP"), "rb") as fh:
+        data = fh.read()
+    entries = parse_entries(data)
+
+    want = {"w": 64, "h": 64, "bitDepth": 8, "mips": 1, "type": 9, "compression": 2}
+    got = next((rw_texture_info(payload(data, off, size))
+                for t, n, off, size in entries
+                if t == "RWTX" and n == "Particle_cloud"), None)
+    ok = got is not None and all(got[k] == v for k, v in want.items())
+    print(f"  [{'ok' if ok else 'FAIL'}] RWTX raster: "
+          f"{'no payload' if got is None else ' '.join(f'{k}={got[k]}' for k in want)}")
+    bad += 0 if ok else 1
+
+    # The mod tree carries both DFF dialects, so both classes must be reachable
+    # from the walk - a version-word-only test would miss gc-custom entirely.
+    modl = Counter()
+    for t, n, off, size in entries:
+        if t == "MODL":
+            modl[rw_residue_class("MODL", payload(data, off, size))[0]] += 1
+    ok = {"xbox", "gc-custom"} <= set(modl)
+    print(f"  [{'ok' if ok else 'FAIL'}] MODL classes in b1/b101.HOP: {dict(modl)}")
     bad += 0 if ok else 1
 
     print("\nSELFTEST " + ("OK" if not bad else f"FAILED ({bad})"))
@@ -806,7 +1100,8 @@ def main():
     ap = argparse.ArgumentParser(prog="hport", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("verb", nargs="?", default="report",
-                    choices=["scan", "convert", "report", "residual", "verify", "compare"])
+                    choices=["scan", "convert", "report", "residual", "verify",
+                             "compare", "classify"])
     ap.add_argument("--selftest", action="store_true", help="validate the parser (Phase 0)")
     ap.add_argument("--force", action="store_true", help="redo even when unchanged")
     ap.add_argument("--archive", action="append", default=[], metavar="REL",
@@ -817,8 +1112,8 @@ def main():
     ap.add_argument("--timeout", type=int, default=1800,
                     help="convert: seconds allowed per archive (default 1800)")
     ap.add_argument("--tsv", metavar="PATH",
-                    help="compare: write the per-pair detail to PATH (nothing is "
-                         "written without it)")
+                    help="compare | classify: write the per-row detail to PATH "
+                         "(nothing is written without it)")
     args = ap.parse_args()
 
     if args.selftest:
@@ -844,6 +1139,13 @@ def main():
             print("ledger empty - run: hport scan", file=sys.stderr)
             return 2
         return compare(recs, args)
+
+    if args.verb == "classify":
+        recs = load_ledger()
+        if not recs:
+            print("ledger empty - run: hport scan", file=sys.stderr)
+            return 2
+        return classify_residue(recs, args)
 
     if args.verb == "scan":
         recs = load_ledger()
