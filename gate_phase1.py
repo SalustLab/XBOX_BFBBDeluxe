@@ -271,11 +271,7 @@ def check_scan_idempotent():
 
 def main():
     fast = "--fast" in sys.argv
-    try:
-        # the driver reports exception text in the machine's language
-        sys.stdout.reconfigure(errors="replace")
-    except (AttributeError, OSError):
-        pass
+    hport.safe_console()  # driver error text holds more than cp1252 can print
 
     print("=== sample ===")
     hport.recs = hport.load_ledger()

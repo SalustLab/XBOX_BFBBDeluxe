@@ -427,7 +427,24 @@ def selftest():
 # --------------------------------------------------------------------- main
 
 
+def safe_console():
+    """Make stdout/stderr lossless on a console that cannot encode the text.
+
+    Driver messages carry whatever the archive contained: a fault inside a
+    corrupted header yields U+FFFD, and a type code or asset name read out of the
+    file can hold any byte. Under a cp1252 console an unencodable character is
+    not cosmetic - print() raises UnicodeEncodeError and takes the sweep with it.
+    Escapes keep every character, on any codepage, so nothing has to be guessed.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="backslashreplace")
+        except (AttributeError, OSError):
+            pass
+
+
 def main():
+    safe_console()
     ap = argparse.ArgumentParser(prog="hport", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("verb", nargs="?", default="report",
