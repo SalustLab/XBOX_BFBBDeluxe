@@ -173,7 +173,7 @@ def is_valid(r):
 def view_report(recs):
     junk = [r for r in recs.values() if not is_valid(r)]
     if junk:
-        print(f"ignorados (vazios/sem PLAT): {len(junk)}")
+        print(f"ignored (empty / no PLAT): {len(junk)}")
         for r in sorted(junk, key=lambda x: x["key"]):
             print(f"   {r['tree']}:{r['rel']}  size={r['size']}")
         print()
@@ -189,7 +189,7 @@ def view_report(recs):
         assets = set()
         for r in rs:
             assets.update(r["assets"])
-        print(f"{tree:5s} arquivos={len(rs):>4}  assets distintos={len(assets):>7}  PLAT={dict(plats)}")
+        print(f"{tree:5s} files={len(rs):>4}  distinct assets={len(assets):>7}  PLAT={dict(plats)}")
 
     base = set()
     for r in recs.values():
@@ -206,13 +206,13 @@ def view_report(recs):
     absent = mod - base
     hard = {a for a in absent if a.split(":", 1)[0] in UNCONVERTIBLE}
     print()
-    print(f"mod distintos            = {len(mod)}")
-    print(f"com gemeo exato na base  = {len(overlap)}  ({100*len(overlap)/len(mod):.1f}%)")
-    print(f"ausentes da base         = {len(absent)}")
-    print(f"  -> NAO-CONVERSIVEIS    = {len(hard)}")
-    print(f"  -> conversiveis (IP)   = {len(absent) - len(hard)}")
+    print(f"mod distinct             = {len(mod)}")
+    print(f"with exact twin in base  = {len(overlap)}  ({100*len(overlap)/len(mod):.1f}%)")
+    print(f"absent from base         = {len(absent)}")
+    print(f"  -> NON-CONVERTIBLE     = {len(hard)}")
+    print(f"  -> convertible (IP)    = {len(absent) - len(hard)}")
     print()
-    print("nao-conversiveis ausentes por tipo:")
+    print("non-convertible absent by type:")
     for t, c in Counter(a.split(":", 1)[0] for a in hard).most_common():
         print(f"   {t:6s} {c:>6}")
 
@@ -252,16 +252,16 @@ def selftest():
         ok = got == want == pcnt
         bad += 0 if ok else 1
         print(f"  [{'ok' if ok else 'FAIL'}] {os.path.basename(path):12s} "
-              f"parse={got:>5} pcnt={pcnt:>5} esperado={want}")
+              f"parse={got:>5} pcnt={pcnt:>5} expected={want}")
 
     # F11: type codes with a trailing space really do exist
     with open(os.path.join(MOD_ROOT, "mn", "mnu4.HIP"), "rb") as fh:
         types = {t for t, _ in parse_assets(fh.read())}
     spaced = sorted(t for t in types if t.endswith(" "))
-    print(f"  [{'ok' if spaced else 'FAIL'}] F11 tipos com espaco a direita: {spaced}")
+    print(f"  [{'ok' if spaced else 'FAIL'}] F11 type codes with trailing space: {spaced}")
     bad += 0 if spaced else 1
 
-    print("\nSELFTEST " + ("OK" if not bad else f"FALHOU ({bad})"))
+    print("\nSELFTEST " + ("OK" if not bad else f"FAILED ({bad})"))
     return 1 if bad else 0
 
 
@@ -272,8 +272,8 @@ def main():
     ap = argparse.ArgumentParser(prog="hport", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("verb", nargs="?", choices=["scan", "report", "residual"], default="report")
-    ap.add_argument("--selftest", action="store_true", help="valida o parser (Fase 0)")
-    ap.add_argument("--force", action="store_true", help="re-parseia mesmo sem mudanca")
+    ap.add_argument("--selftest", action="store_true", help="validate the parser (Phase 0)")
+    ap.add_argument("--force", action="store_true", help="re-parse even when unchanged")
     args = ap.parse_args()
 
     if args.selftest:
@@ -281,18 +281,18 @@ def main():
 
     if args.verb == "scan":
         recs = load_ledger()
-        print(f"ledger: {len(recs)} registros existentes")
+        print(f"ledger: {len(recs)} existing records")
         p, s = scan_tree("base", GAME_ROOT, recs, skip=NOT_GAME, force=args.force)
-        print(f"base: {p} parseados, {s} inalterados")
+        print(f"base: {p} parsed, {s} unchanged")
         p, s = scan_tree("mod", MOD_ROOT, recs, force=args.force)
-        print(f"mod : {p} parseados, {s} inalterados")
+        print(f"mod : {p} parsed, {s} unchanged")
         save_ledger(recs)
-        print(f"ledger salvo: {LEDGER} ({len(recs)} registros)")
+        print(f"ledger saved: {LEDGER} ({len(recs)} records)")
         return 0
 
     recs = load_ledger()
     if not recs:
-        print("ledger vazio - rode: hport scan", file=sys.stderr)
+        print("ledger empty - run: hport scan", file=sys.stderr)
         return 1
     if args.verb == "report":
         view_report(recs)
