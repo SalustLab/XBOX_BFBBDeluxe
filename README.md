@@ -27,17 +27,26 @@ pair repeated inside one archive counts once:
 | + unlisted — no twin, and no type code hport can name it by | 6 | 6 |
 | **driver total** | **7,348** | **33,660** |
 
+That is the **pre-3.1 inventory** — the size of the problem, before any of it was converted.
+Phase 3.1 below removes 12,911 of those occurrences from the driver's count (33,660 → 20,749),
+and Phase 3.2 shows 11,012 of the rest need nothing at all.
+
 The parser's number is the irreducible core, and it holds: nothing it reports is missing
 at runtime, and every asset whose file code Industrial Park cannot convert is reported.
 
-**Nothing substitutes.** No code anywhere replaces an unconvertible asset with its retail
-twin — the `substitutable` row counts assets that *have* a twin to take, which is Phase 3
-work, not work already done. The driver's total measures the problem, not progress against
-it. Separately, **47 assets across 41 archives** fail Industrial Park's own byte round-trip
-and fall back to raw passthrough. They are not silent: each appears in its archive's
-`generic` and `leftover` lists and the gate prints the count. That figure was 183 until the
-renderer stand-in stopped leaving every Dyna constructor null — 136 of them were one gap in
-`InitRendererGeometry`, not a real incompatibility.
+**Nothing substitutes — now a decision rather than a pending step.** No code anywhere replaces
+an unconvertible asset with its retail twin; the `substitutable` row counts assets that *have*
+a twin to take. Phase 3 measured what substitution would buy and declined it: 11,012 of those
+pairs are **already byte-identical to what retail ships**, so substituting them is a no-op, and
+substituting the rest would overwrite the mod's own content with retail. The driver's total
+measures the problem, not progress against it.
+
+**The 47 "generic fallbacks" are not failures** (corrected 2026-09-22). This paragraph used to
+describe them as assets that "fail Industrial Park's own byte round-trip and fall back to raw
+passthrough". All 47 are byte-identical through the converter — passthrough *successes* that
+Industrial Park classes as unconvertible — and 42 of them raise no exception at all. The figure
+was 183 until the renderer stand-in stopped leaving every Dyna constructor null: 136 of those
+were one gap in `InitRendererGeometry`, not a real incompatibility.
 
 **Phase 2 complete — the sweep has run.** All 248 archives converted, zero failed: 1.309 GiB
 of GameCube input became 1.316 GiB of output (**1.006×**, +7.8 MiB — the earlier "~1.55 GiB,
@@ -49,31 +58,43 @@ every length sits on the `0x800` grid, and that no output carries a `HIPB` chunk
 Verification here is **structural only**: archive and section counts, not a running game.
 Nothing has been played on an emulator or a console yet — that is Phase 4 (`PLAN.md`).
 
-**Phase 3 started — with a measurement, not a conversion.** The handoff ordered the residue
-by return; `hport classify` (new, read-only) now reads every unconvertible payload and reports
-what it actually is, because three of the handoff's premises did not survive contact with the
-bytes (`FORMAT.md` F17–F19):
+**Phase 3 runs as measurement, and the handoff's premises did not survive the bytes** — which
+is the finding, not a setback. Each correction below is recorded rather than implemented
+around (`FORMAT.md` F17–F19, F24).
+
+**3.0 — measure.** `hport classify` (read-only) reads every unconvertible payload and reports
+what it actually is. Three premises fell:
+
+- **RWTX is not a version-word flip.** GameCube ships 8-bit paletted and 4-bit compressed where
+  retail Xbox ships 32-bit RGBA — the sampled pair differs 3.454×. It is a re-encode.
+- **`Extension_0003`/`NativeDataPLG_0510` are C# class names, not byte markers.** Zero ASCII hits
+  across 4,840 sampled payloads; detection is a real section walk.
+- **txdgen is on disk and accepts `XBOX`**, but every call site hardcodes `targetVersion=VC`, so
+  it cannot emit the 3.5.0.0 word this port needs.
 
 | measured | |
 |---|---|
-| MODL 14,488 occ | 12,422 GameCube · **2,057 already Xbox** · 9 other · **10 native** |
 | RWTX 12,932 occ | 12,899 GameCube · 21 empty · 12 other |
 | RWTX by raster | **depth 4 / type 14 = 10,134 (78.5%)** · depth 8 / type 9 = 2,336 (18.1%) |
 | RWTX shapes | only 20 distinct resolutions; 128×128 and 64×64 cover 11,099 |
-| generic fallbacks | 47 occurrences in 41 archives — matching the handoff exactly |
 
-Three premises were wrong: **RWTX is not a version-word flip** (GameCube ships 8-bit paletted
-and 4-bit compressed where retail Xbox ships 32-bit RGBA — the sampled pair differs 3.454×);
-**`Extension_0003`/`NativeDataPLG_0510` are C# class names, not byte markers** (zero ASCII hits
-across 4,840 sampled payloads); and **txdgen is on disk and accepts `XBOX`** but hardcodes
-`targetVersion=VC`, so it cannot emit the 3.5.0.0 word this port needs.
+**3.1 — the RWTX transcode. Done.** `hport rwtx --emit` writes a replacement payload per
+texture; `hport convert --all --rwtx` substitutes them through the driver's `TryCreateAsset`
+seam. **12,911 of 12,911 occurrences, 0 refused.** Targets are bit-depth preserving: +256 MiB
+rather than the +681 a uniform-RGBA target would have cost. Driver residue 33,660 → 20,749.
 
-**Decisions taken:** RWTX goes through a Python transcoder (the target struct is defined by
-6,253 retail Xbox payloads already in the tree), and **nothing substitutes** — the 11,015
-`identical` occurrences are already byte-correct and replacing `differs` would overwrite the
-mod's own content with retail. Converting is the next step; this one only measured.
+**3.2 — MODL: measured and refuted. Not converted.** The re-stamp experiment `PLAN.md`
+prescribed does not reproduce the twin, so that item's own rule fires: stop and report. The
+version word turns out not to be a platform marker at all — retail ships **both** words across
+all 6,727 of its MODL payloads — and the real discriminator is `NativeDataPLG` (0x0510):
+**974** mod occurrences carry it, **zero** retail payloads do, and every one of them differs
+from its twin (median size ratio 1.54×). The mod stores geometry in a native chunk beside a
+40-byte stub Geometry Struct; retail stores it in the Struct. That is a re-encode out of an
+undocumented format, not a residue item. **11,012 pairs are byte-identical to retail and need
+nothing** (`FORMAT.md` F24).
 
-Next: the RWTX transcode, then MODL. Full specification in `PLAN.md`.
+Next: `JSP ` (86 — blocked, `seilweiss/jspgen` is not in the vendor tree) and the sound
+families (`SND `/`SNDS`/`SNDI`, 5,863 occurrences, no code path yet). Full spec in `PLAN.md`.
 
 ## Layout
 
@@ -179,11 +200,16 @@ One decides the real schedule, and it is not solved:
   up to 10 mip levels and only 20 distinct resolutions. The target struct is defined by
   the 6,253 retail Xbox payloads in the tree. Route decided: a Python transcoder
   (`PLAN.md` Phase 3).
-- **`MODL` — 12,422 GameCube-versioned.** Custom DFF is portable; the **10** that carry
-  a `NativeDataPLG_0510` chunk are not. The other 2,057 are already Xbox-shaped and
-  need nothing. Detection is a real RenderWare section walk — the markers are C#
-  class names, not strings in the file, and `0x03` is a *Frame* under a FrameList but
-  an *Extension* under a Clump, so the walk must carry its parent.
+- **`MODL` — measured and refuted; do not convert.** The version word is **not** a platform
+  marker: retail ships both `0x1003ffff` and `0x1400ffff` across all 6,727 of its MODL
+  payloads. What separates the classes is `NativeDataPLG` (0x0510) — **974** mod occurrences
+  carry it, **zero** retail payloads do, and every one of them differs from its twin, its
+  geometry living in a native chunk beside a 40-byte stub Struct where retail's lives in the
+  Struct. Detection **is** a real RenderWare section walk — the markers are C# class names,
+  not strings in the file, and `0x03` is a *Frame* under a FrameList but an *Extension* under
+  a Clump, so the walk must carry its parent. But the walk was the easy half: the classifier
+  tested the version word *first* and returned on it, which is where the old "only 10 native"
+  came from. **11,012 pairs are byte-identical to retail and need nothing** (`FORMAT.md` F24).
 
 `PLAN.md` lists the rest. The three facts where `FORMAT.md` and `PLAN.md` used to
 disagree are closed in both documents now (`PLAN.md`:199), which is also where the two

@@ -888,10 +888,19 @@ def rw_residue_class(typ, buf):
     paletted one, so classifying on it reported all 10,134 CMPR occurrences as
     `gc-paletted` - a defect this used to have. Paletted-ness is exactly what
     the vendor tests for (TextureNativeStruct_0001.cs:107).
-    MODL  xbox          root version 0x1400ffff - already Xbox-shaped
-          gc-native     carries a NativeDataPLG (0x510) chunk: platform-native
-                        geometry, which Industrial Park cannot rebuild at all
-          gc-custom     GC version, no native chunk - portable in principle
+    MODL  gc-native     carries a NativeDataPLG (0x510) chunk: platform-native
+                        geometry, which Industrial Park cannot rebuild at all.
+                        Tested BEFORE the version word on purpose - all 934 of
+                        this mod's native payloads are stamped 0x1400ffff, so a
+                        word-first test calls them `xbox` and never looks. That
+                        ordering is what made F18 report "only 10 native".
+          xbox          residual: root version 0x1400ffff, no native chunk
+          gc-custom     root version 0x1003ffff, no native chunk
+
+    The MODL version word is NOT a platform marker (F24): retail ships both words
+    across its 6,727 payloads, and both appear on both sides of the identical /
+    differs divide. 11,012 of this mod's pairs are byte-identical to their retail
+    twin precisely because the word tracks nothing.
     """
     if not buf:
         # Not a parse failure: compare() classes these as 'zero' too. The writer's
@@ -920,10 +929,13 @@ def rw_residue_class(typ, buf):
         if not secs or secs[0][1] != RW_CLUMP:
             return "unparsed", ""
         ver = struct.unpack_from("<I", buf, 8)[0]
-        if ver == RW_VERSION_XBOX:
-            return "xbox", f"0x{ver:08x}"
+        # Order matters and is asserted in --selftest: native data is platform-native
+        # geometry whatever word the clump carries, and 934 of this mod's payloads
+        # carry both the chunk and the 0x1400ffff word (F24).
         if any(t == RW_NATIVE_DATA_PLG for _d, t, _l, _o, _p in secs):
             return "gc-native", f"0x{ver:08x} NativeDataPLG_0510"
+        if ver == RW_VERSION_XBOX:
+            return "xbox", f"0x{ver:08x}"
         return "gc-custom", f"0x{ver:08x}"
     return "n/a", ""
 
@@ -1483,14 +1495,31 @@ def selftest():
           f"{'no payload' if got is None else ' '.join(f'{k}={got[k]}' for k in want)}")
     bad += 0 if ok else 1
 
-    # The mod tree carries both DFF dialects, so both classes must be reachable
-    # from the walk - a version-word-only test would miss gc-custom entirely.
+    # F24. The MODL version word is not a platform marker: every native-carrying
+    # payload in this mod is stamped 0x1400ffff, so a word-first classifier files
+    # them under 'xbox' and never tests for the native chunk - which is exactly how
+    # F18 came to report "only 10 native". This asserts the ordering, not the count,
+    # so it stays honest if the tree changes.
     modl = Counter()
+    native_word_xbox = 0     # native payloads stamped 0x1400ffff - the regression's shape
+    native_misread = 0       # native payloads the classifier filed as something else
     for t, n, off, size in entries:
-        if t == "MODL":
-            modl[rw_residue_class("MODL", payload(data, off, size))[0]] += 1
-    ok = {"xbox", "gc-custom"} <= set(modl)
-    print(f"  [{'ok' if ok else 'FAIL'}] MODL classes in b1/b101.HOP: {dict(modl)}")
+        if t != "MODL":
+            continue
+        buf = payload(data, off, size)
+        cls = rw_residue_class("MODL", buf)[0]
+        modl[cls] += 1
+        if not buf or not any(s == RW_NATIVE_DATA_PLG
+                              for _d, s, _l, _o, _p in rw_sections(buf)):
+            continue
+        if cls != "gc-native":
+            native_misread += 1
+        if struct.unpack_from("<I", buf, 8)[0] == RW_VERSION_XBOX:
+            native_word_xbox += 1
+    ok = ({"xbox", "gc-custom", "gc-native"} <= set(modl)
+          and native_word_xbox and not native_misread)
+    print(f"  [{'ok' if ok else 'FAIL'}] MODL classes in b1/b101.HOP: {dict(modl)}"
+          f" - {native_word_xbox} native stamped 0x1400ffff, {native_misread} misread")
     bad += 0 if ok else 1
 
     # Phase 3.1. The tile-grid level table is asserted against three real families

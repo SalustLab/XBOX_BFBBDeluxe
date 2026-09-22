@@ -193,7 +193,7 @@ payload and reports what it is. `hport.py` is the reference parser.
 | # | fact | how it was measured |
 |---|---|---|
 | F17 | **`RWTX` is not a version-word flip — the raster format differs per platform.** On `b1/b101.HOP::Particle_cloud` both sides are 64×64 with one mip level, but the GameCube one is **8-bit paletted** (bitDepth 8, rasterType 9, compression 2, 16-bit palette) at 4,792 B while the retail Xbox one is **32-bit RGBA** (bitDepth 32, rasterType 4, compression 0) at 16,552 B — **3.454×**. No amount of endianness work turns one into the other; it is a re-encode | `hport classify`; the fixture's TextureNative sections read 4740 and 16500 bytes |
-| F18 | **The residue is not uniform per type.** MODL: 12,422 `0x1003ffff` (85.7%) · 2,057 `0x1400ffff` (14.2%) · 9 `0x0c02ffff`; of the GameCube-versioned, **10** carry a `NativeDataPLG_0510` chunk. RWTX: 12,899 `0x1003ffff` (99.7%) · 21 empty · 9 `0x1c02000a` · 3 `0x1004ffff`. By raster: **depth 4 / rasterType 14 = 10,134 (78.5%)**, depth 8 / type 9 = 2,336 (18.1%), depth 32 / type 6 = 289, depth 16 = 152. Only 20 distinct resolutions exist, 128×128 and 64×64 covering 11,099 | `hport classify --tsv`; counts are occurrences, deduplicated once per archive as F13 defines them |
+| F18 | **The residue is not uniform per type.** MODL: 12,421 with no native chunk and version `0x1003ffff` · 1,093 with no native chunk and `0x1400ffff` · **974 carry a `NativeDataPLG_0510` chunk** — 964 of those stamped `0x1400ffff` and only 10 stamped `0x1003ffff`. The version word is **not** a platform marker; see F24. RWTX: 12,899 `0x1003ffff` (99.7%) · 21 empty · 9 `0x1c02000a` · 3 `0x1004ffff`. By raster: **depth 4 / rasterType 14 = 10,134 (78.5%)**, depth 8 / type 9 = 2,336 (18.1%), depth 32 / type 6 = 289, depth 16 = 152. Only 20 distinct resolutions exist, 128×128 and 64×64 covering 11,099 | `hport classify --tsv`; counts are occurrences, deduplicated once per archive as F13 defines them |
 | F19 | **RenderWare section headers are little-endian on BOTH platforms, while the struct inside follows the platform.** Header `type\|length\|version`, length excluding the 12-byte header. The `TextureNative` raster struct is big-endian on GameCube and little-endian on Xbox — the vendor's `Shared.Switch` reverses every GC read. This refines F8 from the container into the payload | `Particle_cloud`: header reads `0x12ac` for 4,792 B and `0x409c` for 16,552 B; GC width bytes `00 40` are 64, the same bytes little-endian would be 16,384 |
 
 Two corrections to what the handoff asserted, both from the same run:
@@ -204,13 +204,19 @@ Two corrections to what the handoff asserted, both from the same run:
   section walk (`rw_sections`), and `0x03` must be read with its parent — it is a
   *Frame* under a FrameList (`0x0E`) and an *Extension* under a Clump or Geometry.
   A walker that conflates them reports frames as extension chunks.
-- **Only 10 MODL occurrences are native**, not the 1,178 the handoff's framing
-  implied. The version word, not a native-data hunt, is what separates the bulk:
-  2,057 are already Xbox-shaped and need nothing.
+- **The "only 10 MODL occurrences are native" figure was a classifier artifact.**
+  The true count is **974**, and the sentence that replaced the handoff's framing
+  here — "the version word, not a native-data hunt, is what separates the bulk" —
+  *was the defect*: the branch tested the word first and returned, so a payload
+  carrying both the word and the native chunk was never looked at (F24). Corrected
+  2026-09-22; the count moved 10 → 974 and `xbox` 2,057 → 1,093, total unchanged.
+  What "needs nothing" is not a version class: it is the **11,012 pairs
+  byte-identical to their retail twin** (F24).
 
-Verify with `hport.py --selftest` (asserts the F17 raster on the fixture and that
-both MODL dialects are reachable) and `hport classify` re-run — identical output,
-since the verb is read-only.
+Verify with `hport.py --selftest` (asserts the F17 raster on the fixture, that all
+three MODL classes are reachable in `b1/b101.HOP`, and — the regression — that a
+native-carrying payload stamped `0x1400ffff` still classifies `gc-native`) and
+`hport classify` re-run, which is read-only and therefore idempotent.
 
 ### The GameCube raster, byte for byte (F20–F23, measured 2026-09-22)
 
@@ -244,6 +250,41 @@ Xbox**. It is a *different Xbox dialect*, not a version word away — so
 re-stamping could not have worked either. Measured by running it from a scratch
 copy of `IndustrialPark/Resources/txdgen_1.0/`; it is ini-driven and takes no
 argv.
+
+## 5b. MODL: the version word is not a platform marker (F24, measured 2026-09-22)
+
+`python hport.py compare --tsv tmp/compare.tsv` pairs every mod payload with its
+retail twin; `hport classify` reports the mod side alone. `PLAN.md` Phase 3 item 2
+asked for a re-stamp experiment before any MODL work, and it is refuted.
+
+| # | fact | how it was measured |
+|---|---|---|
+| F24 | **A MODL payload's version word does not say which platform it is for, and re-stamping it does not convert the payload.** Of 12,482 pairs with a retail twin, `0x1003ffff` splits 10,262 identical / 438 differs and `0x1400ffff` splits 750 identical / 1,032 differs — the word carries no information about whether the bytes match retail. Retail ships **both** words across all **6,727** of its MODL payloads. What does separate the classes is `NativeDataPLG` (0x0510): **974** mod occurrences carry it, **zero** retail payloads do, and **every** mod payload carrying it differs from its twin (retail/mod size ratio median 1.54, max 8.91) | `hport compare` for the pair classes; a section walk over every retail MODL payload in all 121 retail archives; `hport classify` for the occurrence counts |
+
+**The difference is structural, and no byte offset is where a re-stamp reaches it.**
+On `b1/b101.HOP::newscaster_bind.dff` the section types, lengths and offsets match
+at every level down to the Geometry — and then:
+
+| section | mod | retail |
+|---|---|---|
+| Geometry `Struct` (0x01) | 40 B, a stub | 552 B and 1,300 B |
+| `NativeDataPLG` (0x0510) | 620 B and 1,324 B | **absent** |
+| FrameList (0x0e) | 404 B, differing from retail by exactly 4 flag bytes (`0x03` vs `0x00`, one per frame) | 404 B |
+
+The mod stores geometry in a native chunk beside a stub Struct; retail stores it in
+the Struct with no native chunk at all. Nothing here is endianness and nothing here
+is a header word.
+
+**Consequence: `PLAN.md` Phase 3 item 2's own rule fires "stop and report."** MODL is
+not a header edit. The 11,012 pairs byte-identical to retail need nothing; the 974
+native ones need a geometry re-encode out of an undocumented format, which is a
+different project rather than a residue item.
+
+**This fact also exposed a defect in the instrument that measured it.**
+`rw_residue_class` tested the version word *before* the native-data walk and
+returned on it, so every payload carrying both was filed `xbox` and never examined —
+which is the entire content of F18's former "only 10 native". Fixed the same day;
+`--selftest` asserts the ordering, because the wrong order is silent.
 
 ## 6. `.HIP` and `.HOP` are INDEPENDENT archives
 
@@ -296,7 +337,7 @@ an empty asset, not an external pointer. This reads every archive (~3.2 GB), so 
 is deliberately **not** part of `--selftest`.
 
 **Numbering.** `F`-numbers belong to this file and form a single contiguous series,
-**F1–F16** — every number means exactly one thing. `PLAN.md`'s conversion and tooling
+**F1–F24** — every number means exactly one thing. `PLAN.md`'s conversion and tooling
 facts use a separate **`P`** series (P1–P6), so the two documents can be cited side by
 side without ambiguity. `hport.py:29` used to read `"SNDS added in F12"`, a fact
 number that never existed; the SNDS fact is part of **F9** and the citation has been
