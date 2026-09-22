@@ -199,7 +199,7 @@ is deliberately **not** part of `--selftest`.
 
 **Numbering.** `F`-numbers belong to this file and form a single contiguous series,
 **F1–F13** — every number means exactly one thing. `PLAN.md`'s conversion and tooling
-facts use a separate **`P`** series (P1–P7), so the two documents can be cited side by
+facts use a separate **`P`** series (P1–P6), so the two documents can be cited side by
 side without ambiguity. `hport.py:29` used to read `"SNDS added in F12"`, a fact
 number that never existed; the SNDS fact is part of **F9** and the citation has been
 corrected.
