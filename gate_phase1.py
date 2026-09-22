@@ -1,0 +1,330 @@
+#!/usr/bin/env python3
+"""
+Phase 1 gate - the go/no-go check for the GameCube -> Xbox conversion driver.
+
+Encodes section 8 of the Phase 1 handoff, plus the parser/residue reconciliation
+that PLAN.md and FORMAT.md both leave open. Reuses hport's parser rather than
+re-implementing it: if this file and hport.py ever disagree about the format,
+hport.py is right.
+
+    python gate_phase1.py          # full gate (includes the 248-archive residue sweep)
+    python gate_phase1.py --fast   # sample only; skips the full sweep
+
+Exit 0 = all checks pass. Exit 1 = at least one failed.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import hport  # noqa: E402
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+DRIVER = hport.DRIVER
+
+# The sample, from the handoff doc section 8. Chosen to cover the real edge cases:
+#   ex21      - one of the 17 archives without HIPB; small
+#   mnu3      - no HIPB, PFLG 0x51 (GC PAL - FORMAT.md F5)
+#   b109.HOP  - heaviest residue: 203 of 347 assets
+#   boot.HIP  - self-contained, no companion .HOP
+#   spsc.HOP  - one of the 4 FORMAT.md section 6 wrongly called "split"
+#   plus one zero-residue archive, selected from the ledger below.
+SAMPLE = [
+    "ex/ex21.HIP",
+    "ex/ex21.HOP",
+    "mn-pal/mnu3.HIP",
+    "mn-pal/mnu3.HOP",
+    "b1/b109.HOP",
+    "boot.HIP",
+    "sp/spsc.HOP",
+]
+
+XBOX_PFLG = 0x022A002E
+XBOX_PLAT = ["XB", "Xbox"]
+
+# Industrial Park's unconvertible *classes* reduce to these file codes. GENR is excluded
+# because it has no counterpart in IP's AssetType at all and never occurs in the mod tree
+# (0 of 160,748 assets) - see the "unlisted" category in check_residue.
+IP_KNOWN_CODES = set(hport.UNCONVERTIBLE) - {"GENR"}
+
+_results = []
+
+
+def check(name, ok, detail=""):
+    _results.append((name, bool(ok), detail))
+    print(f"  [{'ok' if ok else 'FAIL'}] {name}" + (f" - {detail}" if detail else ""))
+    return bool(ok)
+
+
+def load_log():
+    """The convert log hport writes - one record per archive, keyed by tree:rel."""
+    recs = {}
+    if not os.path.exists(hport.CONVERT_LOG):
+        return recs
+    with open(hport.CONVERT_LOG, "r", encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                r = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            recs[r["key"]] = r
+    return recs
+
+
+def residue_sets(recs):
+    """(base assets, distinct pairs, per-archive {key: set}).
+
+    Two different definitions are in play, and the gate must not confuse them:
+      * Industrial Park's GetUnconvertableAssets is CLASS-based - every MODL/RWTX/JSP/
+        SND/SNDS/SNDI/... asset, whatever else is true about it.
+      * hport's residue is the same list INTERSECTED with "absent from the retail tree"
+        - the part that cannot be substituted from base and must be rebuilt by hand.
+    So the parser's number is a subset of the driver's, and everything in between has a
+    base twin. That is the relation this function lets the checks assert.
+    """
+    base, mod = set(), set()
+    per_archive = {}
+    for r in recs.values():
+        if not hport.is_valid(r):
+            continue
+        if r["tree"] == "base":
+            base.update(r["assets"])
+        else:
+            mod.update(r["assets"])
+            per_archive[r["key"]] = set(r["assets"])
+    hard = {a for a in (mod - base) if a.split(":", 1)[0] in hport.UNCONVERTIBLE}
+    per_archive = {k: (v & hard) for k, v in per_archive.items()}
+    return base, hard, per_archive
+
+
+def pick_zero_residue(recs, per_archive):
+    """A mod archive the parser sees as pure passthrough - half the mod is."""
+    for key in sorted(per_archive):
+        if key.startswith("mod:") and not per_archive[key] and hport.is_valid(recs[key]):
+            return recs[key]["rel"]
+    return None
+
+
+def run(cmd, timeout):
+    """(returncode, stdout, stderr, timed_out) - never raises on timeout."""
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return p.returncode, p.stdout, p.stderr, False
+    except subprocess.TimeoutExpired:
+        return None, "", "", True
+
+
+def hport_convert(rels, extra=(), timeout=1800):
+    cmd = [sys.executable, os.path.join(ROOT, "hport.py"), "convert"]
+    for r in rels:
+        cmd += ["--archive", r]
+    cmd += list(extra)
+    return run(cmd, timeout)
+
+
+# --------------------------------------------------------------- sample checks
+
+
+def check_conversion(rels):
+    """Section 8 items 1-3: re-parse every output and compare against its input."""
+    for rel in rels:
+        rec = hport.recs["mod:" + rel]
+        out_path = os.path.join(hport.OUTDIR, rel)
+        if not os.path.exists(out_path):
+            check(f"{rel}: output exists", False, out_path)
+            continue
+        with open(out_path, "rb") as fh:
+            data = fh.read()
+        assets = hport.parse_assets(data)
+        ch = hport.parse_chunks(data)
+        tag = rel.replace("/", "_")
+
+        check(f"{rel} [1] n_assets {rec['n_assets']} == {len(assets)}",
+              rec["n_assets"] == len(assets))
+        check(f"{rel} [2] PLAT {XBOX_PLAT}",
+              ch["plat"][:2] == XBOX_PLAT, f"got {ch['plat']}")
+        check(f"{rel} [2] PFLG {XBOX_PFLG:#010x}",
+              ch["pflg"] == XBOX_PFLG,
+              "" if ch["pflg"] == XBOX_PFLG else f"got {ch['pflg']!r}")
+        check(f"{rel} [3] PCNT {ch['pcnt']} == parsed {len(assets)}",
+              ch["pcnt"] == len(assets))
+
+
+def check_residue(rels, base, per_archive, label="sample"):
+    """Section 8 items 4-5: confront the driver's runtime list with the parser's.
+
+    The two readings come from opposite directions - hport works from the four-character
+    codes in the file, Industrial Park from asset classes - so they need not agree, and
+    where they differ the difference must be attributable. Per archive:
+
+      expected    - every asset whose file code is one of IP's known-unconvertible codes.
+                    The driver MUST report all of these: it is the one check with teeth
+                    that compares IP's behaviour against the file contents.
+      parser      - unconvertible AND absent from the retail tree (FORMAT.md F13).
+      substitutable - unconvertible, present in the retail tree: Phase 3 takes the Xbox copy.
+      unlisted    - unconvertible, absent from the retail tree, and not expressible in
+                    hport's code model. Two kinds, both reported: parse-failure fallbacks
+                    (driver 'generic') and class inheritance (a real class IP still refuses,
+                    e.g. a BSP asset that inherits from AssetMODL).
+    """
+    log = load_log()
+    runtime_distinct, parser_distinct = set(), set()
+    substitutable, unlisted = set(), set()
+    fallback_occ = 0
+    subst_occ = runtime_occurrences = parser_occurrences = 0
+    expected_missing = []
+    missing_records = []
+
+    for rel in rels:
+        entry = log.get("mod:" + rel)
+        rec = hport.recs.get("mod:" + rel)
+        if entry is None or rec is None:
+            missing_records.append(rel)
+            continue
+        runtime = set(entry.get("leftover") or [])
+        want = per_archive.get("mod:" + rel, set())
+        fallbacks = set(entry.get("generic") or [])
+
+        runtime_distinct |= runtime
+        parser_distinct |= want
+        runtime_occurrences += len(runtime)
+        parser_occurrences += len(want)
+        fallback_occ += len(fallbacks)
+
+        expected = {a for a in rec["assets"] if a.split(":", 1)[0] in IP_KNOWN_CODES}
+        if expected - runtime:
+            expected_missing.append((rel, sorted(expected - runtime)[:3]))
+
+        extra = runtime - want
+        subst = extra & base
+        un = extra - base
+        substitutable |= subst
+        unlisted |= un
+        subst_occ += len(subst)
+
+    for rel in missing_records:
+        check(f"{rel} present in the ledger and the convert log", False, "no record")
+
+    check(f"[{label}] driver reports every asset whose code IP cannot convert",
+          not expected_missing, f"missing from driver: {expected_missing[:3]}")
+    check(f"[{label}] parser residue is a subset of runtime residue",
+          parser_distinct <= runtime_distinct)
+    print(f"  [{label}] distinct pairs: driver {len(runtime_distinct)} = "
+          f"parser {len(parser_distinct)} + substitutable {len(substitutable)} + "
+          f"unlisted {len(unlisted)}")
+    print(f"  [{label}] occurrences:    driver {runtime_occurrences} = "
+          f"parser {parser_occurrences} + substitutable {subst_occ} + unlisted "
+          f"{runtime_occurrences - parser_occurrences - subst_occ}")
+    print(f"  [{label}] silent round-trip fallbacks: {fallback_occ} occurrences in "
+          f"{sum(1 for r in rels if log.get('mod:' + r) and log['mod:' + r].get('generic'))} archives")
+    return parser_distinct, parser_occurrences, runtime_distinct, unlisted
+
+
+def check_corrupt():
+    """Section 8 item 6: a deliberately corrupted archive fails with a reason, and
+    does not hang. Runs the driver directly - a corrupt file has no place in the
+    read-only input tree."""
+    src = os.path.join(hport.MOD_ROOT, "ex", "ex21.HIP")
+    if not os.path.exists(DRIVER):
+        return check("corrupt archive fails with a reason", False, f"no driver at {DRIVER}")
+    with open(src, "rb") as fh:
+        good = fh.read()
+
+    tmp = os.path.join(hport.WORKDIR, "tmp", "corrupt")
+    os.makedirs(tmp, exist_ok=True)
+    corrupt = os.path.join(tmp, "ex21.HIP")
+    # Wreck the container: HIPA/PLAT/PFLG/PCNT all live in the header.
+    with open(corrupt, "wb") as fh:
+        fh.write(b"\xff" * 64 + good[64:])
+
+    rc, out, err, timed_out = run(
+        [DRIVER, "--in", corrupt, "--out", os.path.join(tmp, "ex21.out.HIP")], timeout=120)
+    if timed_out:
+        return check("corrupt archive fails with a reason", False,
+                     "TIMED OUT - the process hung (this is the deadlock the patch exists to prevent)")
+    payload = None
+    if out.strip():
+        try:
+            payload = json.loads(out.strip().splitlines()[-1])
+        except json.JSONDecodeError:
+            payload = None
+    ok = payload is not None and payload.get("status") != "ok" and bool(payload.get("error"))
+    return check("corrupt archive fails with a reason",
+                 ok, f"rc={rc} status={payload.get('status') if payload else None} "
+                     f"error={payload.get('error') if payload else out.strip()[:120]!r}")
+
+
+def check_scan_idempotent():
+    """Section 8 item 7: converting must not disturb the ledger."""
+    rc, out, err, t = run([sys.executable, os.path.join(ROOT, "hport.py"), "scan"], timeout=3600)
+    if t:
+        return check("hport scan still idempotent", False, "scan timed out")
+    ok = rc == 0 and "base: 0 parsed" in out and "mod : 0 parsed" in out
+    return check("hport scan still idempotent", ok,
+                 "" if ok else out.strip().replace("\n", " | ")[-200:])
+
+
+def main():
+    fast = "--fast" in sys.argv
+    try:
+        # the driver reports exception text in the machine's language
+        sys.stdout.reconfigure(errors="replace")
+    except (AttributeError, OSError):
+        pass
+
+    print("=== sample ===")
+    hport.recs = hport.load_ledger()
+    if not hport.recs:
+        print("ledger empty - run: python hport.py scan", file=sys.stderr)
+        return 1
+
+    base, hard, per_archive = residue_sets(hport.recs)
+    zero = pick_zero_residue(hport.recs, per_archive)
+    sample = list(SAMPLE) + ([zero] if zero else [])
+    print(f"  zero-residue archive: {zero}")
+
+    print("=== convert ===")
+    rc, out, err, timed_out = hport_convert(sample)
+    if timed_out:
+        return check("convert finished", False, "TIMED OUT") and 0 or 1
+    print(f"  convert rc={rc}")
+    for line in out.strip().splitlines():
+        print(f"  | {line}")
+    if err.strip():
+        print(f"  stderr: {err.strip()[:400]}")
+
+    print("=== checks (section 8) ===")
+    check_conversion(sample)
+    check_residue(sample, base, per_archive, label="sample")
+    check_corrupt()
+    check_scan_idempotent()
+
+    if not fast:
+        print("=== full residue sweep (248 archives, dry run) ===")
+        all_rels = sorted(r["rel"] for r in hport.recs.values()
+                          if r["tree"] == "mod" and hport.is_valid(r))
+        rc, out, err, timed_out = hport_convert(all_rels, extra=["--residue-only"], timeout=None)
+        print(f"  rc={rc}")
+        for line in out.strip().splitlines()[-12:]:
+            print(f"  | {line}")
+        distinct, occurrences, _runtime, unlisted = check_residue(all_rels, base, per_archive, label="all")
+        check(f"[all] parser distinct == {len(hard)} (FORMAT.md F13)", distinct == hard)
+        check(f"[all] parser occurrences == 3811 (FORMAT.md F13)", occurrences == 3811,
+              f"got {occurrences}")
+        print(f"  [all] unlisted residue (no registry entry, parse-failure fallbacks): "
+              f"{len(unlisted)} pairs, e.g. {sorted(unlisted)[:3]}")
+
+    bad = [r for r in _results if not r[1]]
+    print(f"\nGATE {'PASS' if not bad else 'FAILED'} - {len(_results) - len(bad)}/{len(_results)} checks")
+    for name, _, detail in bad:
+        print(f"   FAILED: {name} {detail}")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

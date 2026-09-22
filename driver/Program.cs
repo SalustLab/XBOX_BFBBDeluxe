@@ -1,0 +1,188 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Reflection;
+using System.Text;
+using HipHopFile;
+using IndustrialPark;
+using SharpDX;
+
+namespace BfbbConvert
+{
+    /// <summary>
+    /// One archive per process, one JSON object on stdout.
+    ///
+    /// One process per archive is deliberate: OpenFile falls back to blocking dialogs
+    /// when it cannot detect the platform or the game (ArchiveEditorFunctions.cs:179,
+    /// :183), and Save() reports failure by showing one (:313). With those suppressed,
+    /// a bad archive still cannot outlive its own process.
+    /// </summary>
+    internal static class Program
+    {
+        private const int ExitOk = 0;
+        private const int ExitArchiveFailed = 1;
+        private const int ExitFatal = 2;
+
+        private static int Main(string[] args)
+        {
+            string inPath = null;
+            string outPath = null;
+            bool dryRun = false;
+
+            for (int i = 0; i < args.Length; i++)
+            {
+                switch (args[i])
+                {
+                    case "--in":
+                        if (++i >= args.Length) { Console.Error.WriteLine("--in needs a value"); return ExitFatal; }
+                        inPath = args[i];
+                        break;
+                    case "--out":
+                        if (++i >= args.Length) { Console.Error.WriteLine("--out needs a value"); return ExitFatal; }
+                        outPath = args[i];
+                        break;
+                    case "--dry-run":
+                        dryRun = true;
+                        break;
+                    default:
+                        Console.Error.WriteLine("unknown argument: " + args[i]);
+                        return ExitFatal;
+                }
+            }
+
+            if (string.IsNullOrEmpty(inPath) || string.IsNullOrEmpty(outPath))
+            {
+                Console.Error.WriteLine("usage: bfbbconvert --in <archive> --out <archive> [--dry-run]");
+                return ExitFatal;
+            }
+
+            // Without this, every MessageBox.Show is an invisible modal that never
+            // returns: a hang, not a warning.
+            IndustrialPark.MessageBox.Suppress = true;
+            InitRendererGeometry();
+
+            var timer = Stopwatch.StartNew();
+            var fields = new List<string>();
+            string error = null;
+
+            try
+            {
+                var archive = new HeadlessArchive
+                {
+                    standalone = true,
+                    SkipTextureDisplay = true,
+                    LegacySave = true
+                };
+
+                // OpenFile detects the source platform, game and endianness from the
+                // file itself (:166-185). The target is set afterwards, so the payload
+                // is parsed Big-endian and written Little-endian.
+                archive.OpenFile(inPath, false, Platform.Unknown);
+
+                archive.platform = Platform.Xbox;
+                archive.game = Game.BFBB;
+                archive.SetXboxHeader();
+                archive.CollectLeftover();
+                archive.CheckBuildable();
+
+                int count = archive.AssetCount;
+                fields.Add("\"assets_in\":" + count);
+                fields.Add("\"assets_out\":" + count);
+                fields.Add("\"substituted\":" + archive.Leftover.Count);
+                fields.Add("\"leftover\":" + JsonArray(archive.Leftover));
+                fields.Add("\"generic\":" + JsonArray(archive.Generic));
+                fields.Add("\"parse_errors\":" + JsonArray(archive.ParseErrors));
+                fields.Add("\"build_errors\":" + JsonArray(archive.BuildErrors));
+                if (archive.FirstTrace != null)
+                    fields.Add("\"trace\":\"" + Json(archive.FirstTrace) + "\"");
+
+                if (dryRun)
+                {
+                    fields.Add("\"out_bytes\":null");
+                }
+                else
+                {
+                    archive.Save(outPath);
+                    // Save() reports a failed write by showing a dialog (:313), and that
+                    // dialog is suppressed here - so silence is not success. Check the file,
+                    // and report whatever the dialog would have said.
+                    var info = new FileInfo(outPath);
+                    if (!info.Exists || info.Length == 0)
+                        throw new IOException("Save() produced no output"
+                            + (IndustrialPark.MessageBox.LastMessage == null
+                                ? " and said nothing through its dialog"
+                                : ": " + IndustrialPark.MessageBox.LastMessage));
+                    fields.Add("\"out_bytes\":" + info.Length);
+                }
+            }
+            catch (Exception ex)
+            {
+                error = ex.GetType().Name + ": " + ex.Message;
+                fields.Add("\"fatal_trace\":\"" + Json(ex.ToString()) + "\"");
+            }
+
+            fields.Insert(0, "\"status\":\"" + (error == null ? "ok" : "failed") + "\"");
+            if (error != null)
+                fields.Insert(1, "\"error\":\"" + Json(error) + "\"");
+            fields.Add("\"in\":\"" + Json(inPath) + "\"");
+            fields.Add("\"dry_run\":" + (dryRun ? "true" : "false"));
+            fields.Add("\"duration_ms\":" + timer.ElapsedMilliseconds);
+
+            Console.Out.WriteLine("{" + string.Join(",", fields) + "}");
+            Console.Out.Flush();
+            return error == null ? ExitOk : ExitArchiveFailed;
+        }
+
+        /// <summary>SharpRenderer's static placeholder geometry is built by its device
+        /// setup, which headless never runs. Asset classes read those fields directly to
+        /// size a bounding box (EntityAsset.cs:285, AssetCAM.cs:318, AssetMRKR.cs:74) and
+        /// each one names a different field, so while they are null every asset of that
+        /// kind throws in its constructor. A bounding box is render metadata and is never
+        /// serialized, so a stand-in unit cube is the honest value - the exact shape does
+        /// not reach the output. One pass covers every such field, present or future,
+        /// instead of a guard at each site.</summary>
+        private static void InitRendererGeometry()
+        {
+            var corners = new List<Vector3>();
+            for (int x = -1; x <= 1; x += 2)
+                for (int y = -1; y <= 1; y += 2)
+                    for (int z = -1; z <= 1; z += 2)
+                        corners.Add(new Vector3(x, y, z));
+
+            foreach (var field in typeof(SharpRenderer).GetFields(BindingFlags.Public | BindingFlags.Static))
+                if (field.FieldType == typeof(List<Vector3>) && field.GetValue(null) == null)
+                    field.SetValue(null, new List<Vector3>(corners));
+        }
+
+        private static string JsonArray(IEnumerable<string> items)
+        {
+            var sb = new StringBuilder("[");
+            bool first = true;
+            foreach (string item in items)
+            {
+                if (!first)
+                    sb.Append(',');
+                first = false;
+                sb.Append('"').Append(Json(item)).Append('"');
+            }
+            return sb.Append(']').ToString();
+        }
+
+        /// <summary>ASCII-only JSON string, so the reader never has to guess an encoding.</summary>
+        private static string Json(string s)
+        {
+            var sb = new StringBuilder(s.Length + 8);
+            foreach (char c in s)
+            {
+                if (c == '\\' || c == '"')
+                    sb.Append('\\').Append(c);
+                else if (c < 0x20 || c > 0x7e)
+                    sb.Append("\\u").Append(((int)c).ToString("x4"));
+                else
+                    sb.Append(c);
+            }
+            return sb.ToString();
+        }
+    }
+}

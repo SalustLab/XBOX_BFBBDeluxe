@@ -1,0 +1,71 @@
+diff --git a/IndustrialPark/Assets/Shared/GenericAssetDataContainer.cs b/IndustrialPark/Assets/Shared/GenericAssetDataContainer.cs
+index d357d4f..fc7fec3 100644
+--- a/IndustrialPark/Assets/Shared/GenericAssetDataContainer.cs
++++ b/IndustrialPark/Assets/Shared/GenericAssetDataContainer.cs
+@@ -156,7 +156,7 @@ namespace IndustrialPark
+ 
+         protected static void Verify(uint assetID, string propName, bool validReferenceRequired, ref List<string> result)
+         {
+-            if (assetID != 0 && !Program.MainForm.AssetExists(assetID))
++            if (assetID != 0 && Program.MainForm != null && !Program.MainForm.AssetExists(assetID))
+                 result.Add($"Asset 0x{assetID:X8} referenced in {propName} was not found in any open archive.");
+             if (validReferenceRequired && assetID == 0)
+                 result.Add($"{propName} is 0");
+diff --git a/IndustrialPark/Assets/Shared/TypeConverter/HexUIntTypeConverter.cs b/IndustrialPark/Assets/Shared/TypeConverter/HexUIntTypeConverter.cs
+index 1b1e0fe..bb2906d 100644
+--- a/IndustrialPark/Assets/Shared/TypeConverter/HexUIntTypeConverter.cs
++++ b/IndustrialPark/Assets/Shared/TypeConverter/HexUIntTypeConverter.cs
+@@ -60,7 +60,7 @@ namespace IndustrialPark
+ 
+         public static string StringFromAssetID(AssetID value)
+         {
+-            if (Legacy)
++            if (Legacy || Program.MainForm == null)
+                 return value.ToString("X8");
+ 
+             return Program.MainForm.GetAssetNameFromID(value);
+diff --git a/IndustrialPark/Other/MessageBox.cs b/IndustrialPark/Other/MessageBox.cs
+index c87af7f..1437b6d 100644
+--- a/IndustrialPark/Other/MessageBox.cs
++++ b/IndustrialPark/Other/MessageBox.cs
+@@ -4,18 +4,40 @@ namespace IndustrialPark
+ {
+     public static class MessageBox
+     {
++        // Headless builds set this: a modal dialog with nobody to answer it is a permanent hang.
++        public static bool Suppress = false;
++
++        // Suppressing a dialog must not swallow what it had to say. Callers that failed
++        // silently (Save()'s catch, :313) become reportable instead.
++        public static string LastMessage;
++
+         public static DialogResult Show(string text)
+         {
++            if (Suppress)
++            {
++                LastMessage = text;
++                return DialogResult.OK;
++            }
+             return System.Windows.Forms.MessageBox.Show(new Form() { TopMost = true }, text);
+         }
+ 
+         public static DialogResult Show(string text, string caption, MessageBoxButtons buttons)
+         {
++            if (Suppress)
++            {
++                LastMessage = text;
++                return DialogResult.OK;
++            }
+             return System.Windows.Forms.MessageBox.Show(new Form() { TopMost = true }, text, caption, buttons);
+         }
+ 
+         public static DialogResult Show(string text, string caption, MessageBoxButtons buttons, MessageBoxIcon icon)
+         {
++            if (Suppress)
++            {
++                LastMessage = text;
++                return DialogResult.OK;
++            }
+             return System.Windows.Forms.MessageBox.Show(new Form() { TopMost = true }, text, caption, buttons, icon);
+         }
+     }

@@ -12,7 +12,30 @@ is not a build system — it is a conversion pipeline with state: 248 HIPA archi
 **Phase 0 complete.** Parser validated, state ledger built, residue reconciled
 against an independent reading of the Industrial Park sources.
 
-Next: **Phase 1**, the driver — the go/no-go gate. Full specification in `PLAN.md`.
+**Phase 1 complete — the gate passes.** The driver (`driver/`, built by `build.sh`)
+converts GameCube archives to Xbox, and `gate_phase1.py` asserts per archive that the
+output's asset count equals the input's, that `PLAT` reads `XB`/`Xbox`, that `PFLG` is
+`0x022A002E`, and that `PCNT` equals the parse. Over all 248 mod archives it reconciles
+the two independent readings of the residue:
+
+| | distinct pairs | occurrences |
+|---|---|---|
+| parser — unconvertible **and** absent from the retail tree | 2,151 | 3,811 |
+| + substitutable — absent from the mod, present in the retail tree | 5,249 | 29,954 |
+| + unlisted — no twin, and no type code hport can name it by | 24 | 31 |
+| **driver total** | **7,424** | **33,796** |
+
+The parser's number is the irreducible core, and it holds: nothing it reports is missing
+at runtime, and every asset whose file code Industrial Park cannot convert is reported.
+Phase 3 should therefore budget **33,796** substitution occurrences, of which 29,954 have
+an Xbox twin to take. Separately, **183 assets across 108 archives** fail Industrial
+Park's own byte round-trip and fall back to raw passthrough without saying so — they
+appear in no residue list and deserve their own look before Phase 2 scales.
+
+Verification here is **structural only**: archive and section counts, not a running game.
+Nothing has been played on an emulator or a console yet — that is Phase 4 (`PLAN.md`).
+
+Next: **Phase 2**, the full sweep. Full specification in `PLAN.md`.
 
 ## Layout
 
@@ -23,10 +46,10 @@ Four artifacts, in layers. Each layer has exactly one job.
 | `FORMAT.md` | L0 | Byte-level truth about the `HIP`/`HOP` format. Every fact carries how it was measured. |
 | `ledger.jsonl` | L1/L2 | The only durable state store — 373 records, one JSON object per line. Nothing else holds state. |
 | `PLAN.md` | spec | The executable plan: context, measured facts, phases 0–5, risks. |
-| `hport.py` | driver | The tool. Phase 0 wires up `scan`, `report`, `residual`, `--selftest`. |
+| `hport.py` | driver | The tool. `scan`, `report`, `residual`, `--selftest` (Phase 0) and `convert` (Phase 1). |
 
-`convert`, `verify` and `package` are named in the verb list but not yet
-implemented — they are Phases 1, 4 and 5.
+`verify` and `package` are named in the verb list but not yet implemented — they are
+Phases 4 and 5.
 
 ## Usage
 
@@ -35,10 +58,44 @@ python hport.py --selftest    # validate the parser against PCNT on 5 known arch
 python hport.py scan          # walk both trees, update ledger.jsonl (incremental)
 python hport.py report        # coverage: per tree, PLAT, asset overlap, residue grouped by type
 python hport.py residual      # list the non-convertible assets, one per line
+
+# Phase 1 — convert, GameCube to Xbox. One child process per archive, resumable.
+python hport.py convert --archive ex/ex21.HIP   # one archive
+python hport.py convert --all --residue-only    # classify all 248, write no output
+python hport.py convert --all --timeout 900     # the full sweep (Phase 2)
+
+python gate_phase1.py         # the Phase 1 gate (--fast skips the 248-archive sweep)
+bash build.sh                 # build IndustrialPark and the driver
 ```
 
 `scan` is idempotent and incremental by `(size, mtime)`: a second run re-parses
-nothing. `report` and `residual` read the ledger and touch nothing.
+nothing. `convert` is resumable on the same key but keeps its **own** `convert-log.jsonl`
+— derived progress rather than durable truth, so it is gitignored and re-running
+rebuilds it. `report` and `residual` read the ledger and touch nothing.
+
+Output goes to `out/<rel>`, never under the input tree: `walk_archives` would otherwise
+index converted files as a third tree and corrupt every residue number.
+
+## Building the converter
+
+`build.sh` compiles **Industrial Park** from source with Roslyn's `csc`, then the driver
+in `driver/`. There is no MSBuild toolset on this machine and no prebuilt release to
+substitute, so driving `csc` by hand is the only route — see `PLAN.md`.
+
+The vendor checkout lives **outside** this repository: Industrial Park is 19 MB of
+GPL-3.0 third-party code and does not belong in git. What the repository keeps is the
+patch and the pin.
+
+```bash
+git clone --recursive https://github.com/igorseabra4/IndustrialPark /e/Downloads/BFBB-DELUXE-vendor/IndustrialPark
+git -C /e/Downloads/BFBB-DELUXE-vendor/IndustrialPark checkout ac789ea   # v2026.03.06
+nuget restore /e/Downloads/BFBB-DELUXE-vendor/IndustrialPark/IndustrialPark.sln
+bash build.sh
+```
+
+The pin and its two submodules are recorded in `build.sh`'s header. `build.sh` applies
+`patches/industrialpark-headless.patch` (idempotently) before compiling; the vendor tree
+is expected to be dirty afterwards, and only the patch is versioned.
 
 Requires Python 3 and the two input trees below. No packages beyond the standard
 library.
@@ -79,8 +136,9 @@ Two of these decide the real schedule, and neither is solved:
   Detection must go through `Extension_0003`/`NativeDataPLG_0510`, not through
   Industrial Park's `isNativeData`, which is always false in headless mode.
 
-`PLAN.md` lists the rest, plus three facts where `FORMAT.md` and `PLAN.md`
-currently disagree. Those are recorded unresolved on purpose — Phase 1 decides.
+`PLAN.md` lists the rest. The three facts where `FORMAT.md` and `PLAN.md` used to
+disagree are closed in both documents now (`PLAN.md`:199), which is also where the two
+fact series are kept separate.
 
 ## Third-party components and licence
 

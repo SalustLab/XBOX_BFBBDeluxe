@@ -8,6 +8,12 @@
 /package/
 /build/
 
+# Convert progress and scratch. Unlike ledger.jsonl this is derived state: it records
+# which archives have been converted, and losing it costs time, not truth - re-running
+# `hport convert` rebuilds it from the same immutable inputs.
+/convert-log.jsonl
+/tmp/
+
 # Engine archives and console blobs — opaque, hundreds of MB each
 *.HIP
 *.HOP

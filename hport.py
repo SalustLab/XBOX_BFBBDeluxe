@@ -6,12 +6,15 @@ Full system: PLAN.md.  Format facts and how they were measured: FORMAT.md.
 Durable state: ledger.jsonl (L1/L2). No other file stores state.
 
 Verbs: scan | convert | residual | verify | package | report
-Phase 0 implements: scan | report | --selftest
+Implemented: scan | report | residual | convert | --selftest
+Phases: 0 = scan/report/selftest, 1 = convert, 4 = verify, 5 = package
 """
 import argparse
 import json
 import os
+import subprocess
 import sys
+import time
 from collections import Counter, defaultdict
 
 # ---------------------------------------------------------------- constants
@@ -20,6 +23,12 @@ GAME_ROOT = r"E:\Downloads\Nickelodeon SpongeBob SquarePants - Battle for Bikini
 MOD_ROOT = os.path.join(GAME_ROOT, "Battle for Bikini Bottom DELUXE [1.0.3]", "files")
 WORKDIR = r"E:\Downloads\BFBB-DELUXE-Xbox-Port"
 LEDGER = os.path.join(WORKDIR, "ledger.jsonl")
+
+# Phase 1 (convert). Output and the driver live under WORKDIR, never under GAME_ROOT:
+# walk_archives would otherwise index converted output as a third tree.
+OUTDIR = os.path.join(WORKDIR, "out")
+CONVERT_LOG = os.path.join(WORKDIR, "convert-log.jsonl")
+DRIVER = os.path.join(WORKDIR, "build", "bfbbconvert.exe")
 
 # Directories under GAME_ROOT that do not belong to the game (never scan/package).
 NOT_GAME = {"Battle for Bikini Bottom DELUXE [1.0.3]", "CLAUDE.md", "BFBB-DELUXE-Xbox-Port"}
@@ -231,6 +240,156 @@ def view_residual(recs):
         print(a)
 
 
+# ------------------------------------------------------------------ convert
+# Phase 1. One child process per archive: even with the MessageBox patch, a modal
+# that escapes becomes one marked-failed archive instead of a hung sweep.
+
+
+def load_convert_log():
+    """Last record per archive key. The log is append-only (unlike the ledger)."""
+    out = {}
+    if not os.path.exists(CONVERT_LOG):
+        return out
+    with open(CONVERT_LOG, "r", encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                r = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            out[r["key"]] = r
+    return out
+
+
+def append_convert_log(rec):
+    os.makedirs(WORKDIR, exist_ok=True)
+    with open(CONVERT_LOG, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(rec, sort_keys=True) + "\n")
+
+
+def convert_targets(args, recs):
+    """(rel, record) for this run. Unknown rels are reported, not guessed."""
+    if args.all:
+        rels = sorted(r["rel"] for r in recs.values()
+                      if r["tree"] == "mod" and is_valid(r))
+    else:
+        rels = list(args.archive)
+    picked = []
+    for rel in rels:
+        rec = recs.get("mod:" + rel)
+        if rec is None:
+            print(f"  ! not in ledger, skipping: {rel}", file=sys.stderr)
+            continue
+        picked.append((rel, rec))
+    return picked
+
+
+def convert_archive(rel, timeout, residue_only):
+    """Run the driver on one archive. Returns a log record; never raises."""
+    key = "mod:" + rel
+    src = os.path.join(MOD_ROOT, rel)
+    out = os.path.join(OUTDIR, rel)
+    started = time.time()
+    rec = {"key": key, "rel": rel, "in_path": src,
+           "out_path": None if residue_only else out, "residue_only": residue_only}
+    try:
+        st = os.stat(src)
+        rec["src_size"] = st.st_size
+        rec["src_mtime"] = int(st.st_mtime)
+    except OSError as ex:
+        rec.update(status="failed", error=f"stat: {ex}")
+        rec["duration_ms"] = int((time.time() - started) * 1000)
+        return rec
+
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    cmd = [DRIVER, "--in", src, "--out", out] + (["--dry-run"] if residue_only else [])
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        rec.update(status="failed", error=f"timeout after {timeout}s (child killed)")
+        rec["duration_ms"] = int((time.time() - started) * 1000)
+        return rec
+    except OSError as ex:
+        rec.update(status="failed", error=f"spawn: {ex}")
+        rec["duration_ms"] = int((time.time() - started) * 1000)
+        return rec
+
+    rec["exit_code"] = p.returncode
+    line = p.stdout.strip().splitlines()[-1] if p.stdout.strip() else ""
+    try:
+        payload = json.loads(line)
+    except json.JSONDecodeError:
+        payload = None
+    if payload is None:
+        rec.update(status="failed",
+                   error=f"driver produced no JSON (rc={p.returncode}): "
+                         f"{(p.stderr or p.stdout).strip()[:300]}")
+    else:
+        rec.update(payload)
+        if not rec.get("status"):
+            rec["status"] = "ok" if p.returncode == 0 else "failed"
+    if residue_only and rec.get("status") == "ok":
+        rec["status"] = "residue"
+    rec["duration_ms"] = int((time.time() - started) * 1000)
+    return rec
+
+
+def convert(args, recs):
+    """Phase 1 verb. Resumable on (size, mtime), like scan - but its own log."""
+    if not args.all and not args.archive:
+        print("convert: select targets with --archive REL (repeatable) or --all",
+              file=sys.stderr)
+        return 2
+    if not os.path.isdir(MOD_ROOT):
+        print(f"convert: input tree missing: {MOD_ROOT}", file=sys.stderr)
+        return 2
+    if not os.path.exists(DRIVER):
+        print(f"convert: driver not built: {DRIVER}\n  build it with: bash build.sh",
+              file=sys.stderr)
+        return 2
+
+    log = load_convert_log()
+    targets = convert_targets(args, recs)
+    if not targets:
+        print("convert: nothing to do", file=sys.stderr)
+        return 2
+
+    n_ok = n_failed = n_skipped = substituted = 0
+    for rel, _rec in targets:
+        st = os.stat(os.path.join(MOD_ROOT, rel))
+        prev = log.get("mod:" + rel)
+        fresh = (prev
+                 and prev.get("src_size") == st.st_size
+                 and prev.get("src_mtime") == int(st.st_mtime)
+                 and (prev.get("status") == "ok"
+                      or (args.residue_only and prev.get("status") == "residue")))
+        if fresh and not args.force:
+            n_skipped += 1
+            print(f"  = {rel} (unchanged)")
+            continue
+
+        entry = convert_archive(rel, args.timeout, args.residue_only)
+        append_convert_log(entry)
+        substituted += entry.get("substituted") or 0
+        if entry.get("status") == "failed":
+            n_failed += 1
+            print(f"  ! {rel} FAILED: {entry.get('error')}")
+        else:
+            n_ok += 1
+            print(f"  + {rel} {entry.get('status')} "
+                  f"assets={entry.get('assets_in')}->{entry.get('assets_out')} "
+                  f"substituted={entry.get('substituted')} {entry.get('duration_ms')}ms")
+
+    print(f"\nconvert: {n_ok} ok, {n_failed} failed, {n_skipped} skipped; "
+          f"{substituted} substitutions")
+    print(f"log: {CONVERT_LOG}")
+    if n_failed:
+        return 3
+    return 1 if substituted else 0
+
+
 # ------------------------------------------------------------------ selftest
 
 
@@ -271,13 +430,28 @@ def selftest():
 def main():
     ap = argparse.ArgumentParser(prog="hport", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("verb", nargs="?", choices=["scan", "report", "residual"], default="report")
+    ap.add_argument("verb", nargs="?", default="report",
+                    choices=["scan", "convert", "report", "residual"])
     ap.add_argument("--selftest", action="store_true", help="validate the parser (Phase 0)")
-    ap.add_argument("--force", action="store_true", help="re-parse even when unchanged")
+    ap.add_argument("--force", action="store_true", help="redo even when unchanged")
+    ap.add_argument("--archive", action="append", default=[], metavar="REL",
+                    help="convert: mod-relative archive path (repeatable)")
+    ap.add_argument("--all", action="store_true", help="convert: every valid mod archive")
+    ap.add_argument("--residue-only", action="store_true",
+                    help="convert: open and classify only, never write output")
+    ap.add_argument("--timeout", type=int, default=1800,
+                    help="convert: seconds allowed per archive (default 1800)")
     args = ap.parse_args()
 
     if args.selftest:
         return selftest()
+
+    if args.verb == "convert":
+        recs = load_ledger()
+        if not recs:
+            print("ledger empty - run: hport scan", file=sys.stderr)
+            return 2
+        return convert(args, recs)
 
     if args.verb == "scan":
         recs = load_ledger()
