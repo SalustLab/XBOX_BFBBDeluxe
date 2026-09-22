@@ -26,7 +26,7 @@ NOT_GAME = {"Battle for Bikini Bottom DELUXE [1.0.3]", "CLAUDE.md", "BFBB-DELUXE
 
 # FORMAT.md F9 - Industrial Park, ArchiveEditorFunctions.GetUnconvertableAssets().
 # WARNING: several type codes carry a trailing space (FORMAT.md F11).
-# SNDS added in F12: maps to AssetSound (sound sample), alongside 'SND '.
+# SNDS maps to AssetSound (sound sample); part of the F9 list, alongside 'SND '.
 UNCONVERTIBLE = {"MODL", "RWTX", "SND ", "SNDS", "SNDI", "JSP ", "JSPI", "GENR"}
 
 ARCHIVE_EXT = (".hip", ".hop")

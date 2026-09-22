@@ -117,7 +117,7 @@ python hport.py --selftest      # PCNT vs parse on 5 files + presence of F11
 | # | fact | how it was measured |
 |---|---|---|
 | F9 | Do not convert: `SoundInfo, AssetSound, AssetGeneric, AssetGenericBase, DynaGeneric, AssetJSP, AssetJSP_INFO, AssetMODL, AssetRWTX` | `ArchiveEditorFunctions.GetUnconvertableAssets()` |
-| F20 | The residue is **2,151 distinct** `type:name` pairs — but **3,811 occurrences** summed per archive | `hport report` and `hport residual` for the distinct count; the per-archive sum is described below |
+| F13 | The residue is **2,151 distinct** `type:name` pairs — but **3,811 occurrences** summed per archive | `hport report` and `hport residual` for the distinct count; the per-archive sum is described below |
 
 Mapped to 4-char codes, the ones that appear in this mod are:
 **`MODL`, `RWTX`, `SND `, `JSP `, `SNDI`** — that is, every model, texture, sound
@@ -151,12 +151,12 @@ Verify the distinct count with `hport report` (the `NON-CONVERTIBLE` line) and
 
 | # | fact | how it was measured |
 |---|---|---|
-| F19 | `.HIP` and `.HOP` are **separate, self-contained** HIPA archives. Each has its own index, and every payload lives inside the file that references it. There is no cross-file offset | 369 archives, 236,607 `AHDR` entries, 0 pointing outside their own file |
+| F12 | `.HIP` and `.HOP` are **separate, self-contained** HIPA archives. Each has its own index, and every payload lives inside the file that references it. There is no cross-file offset | 369 archives, 236,607 `AHDR` entries, 0 pointing outside their own file |
 
 > **This section previously claimed the opposite** — that `.HIP` and `.HOP` form a
 > *pair*, that "mixing platforms breaks the offsets", and that four files required
 > the retail GameCube ISO. That was wrong; it is corrected here by measurement
-> (2026-09-22). `PLAN.md` F12 already stated the correct version.
+> (2026-09-22). `PLAN.md` P1 already stated the correct version.
 
 Each file carries its own `PACK`/`PLAT`/`DICT`/`STRM` **and its own asset index**.
 The pairing is a **GUI convenience only**: Industrial Park's Open Level dialog
@@ -197,10 +197,12 @@ filesize). The one entry that looked like a violation was `offset=0, length=0` �
 an empty asset, not an external pointer. This reads every archive (~3.2 GB), so it
 is deliberately **not** part of `--selftest`.
 
-**Numbering note.** This fact is F12 in `PLAN.md`. `hport.py:29` also says
-`"SNDS added in F12"` — a different fact sharing the number. The collision is
-unresolved and recorded in `PLAN.md` §"Open reconciliation items". Facts added here
-skip F12–F18 to avoid deepening it.
+**Numbering.** `F`-numbers belong to this file and form a single contiguous series,
+**F1–F13** — every number means exactly one thing. `PLAN.md`'s conversion and tooling
+facts use a separate **`P`** series (P1–P7), so the two documents can be cited side by
+side without ambiguity. `hport.py:29` used to read `"SNDS added in F12"`, a fact
+number that never existed; the SNDS fact is part of **F9** and the citation has been
+corrected.
 
 ## 7. Junk in the package
 
