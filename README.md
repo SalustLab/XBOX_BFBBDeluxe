@@ -93,8 +93,18 @@ from its twin (median size ratio 1.54×). The mod stores geometry in a native ch
 undocumented format, not a residue item. **11,012 pairs are byte-identical to retail and need
 nothing** (`FORMAT.md` F24).
 
-Next: `JSP ` (86 — blocked, `seilweiss/jspgen` is not in the vendor tree) and the sound
-families (`SND `/`SNDS`/`SNDI`, 5,863 occurrences, no code path yet). Full spec in `PLAN.md`.
+**3.3 — `jspgen` prepared; the blocker moved from the tool to the input.** v1.01 is fetched to
+`..\BFBB-DELUXE-vendor\jspgen\jspgen.exe` and runs: `-p <gc|ps2|xbox> <in.dff> <out.jsp>`. It
+accepts DFFs of **both** version words when they carry no native chunk — the word is irrelevant
+to it too — and refuses one that does, with `Error: Geometry has native data, this is currently
+unsupported` and exit 1. `-p ps2` and `-p xbox` are byte-identical output, though that output is
+Xbox-shaped (the signature retail carries), so the alias is harmless. **What is missing is which
+DFF built which JSP**: zero of 184 distinct JSP names match a MODL name in either tree, and a JSP
+carries surface *material* names rather than a model reference, so matching those gives 1–4%
+overlap — common names colliding, not a link (`FORMAT.md` F25–F27).
+
+Next: identify the JSP source DFFs (nothing in either tree does), then the sound families
+(`SND `/`SNDS`/`SNDI`, 5,863 occurrences, no code path yet). Full spec in `PLAN.md`.
 
 ## Layout
 

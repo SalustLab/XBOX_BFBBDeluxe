@@ -286,6 +286,20 @@ returned on it, so every payload carrying both was filed `xbox` and never examin
 which is the entire content of F18's former "only 10 native". Fixed the same day;
 `--selftest` asserts the ordering, because the wrong order is silent.
 
+## 5c. `jspgen` — measured, not reconnaissance (F25, 2026-09-22)
+
+`§8`'s table lists this tool as reconnaissance. It has since been **run**, so what it does is
+now a measurement rather than a claim — and it turns out to agree with F24.
+
+| # | fact | how it was measured |
+|---|---|---|
+| F25 | **`jspgen` reads a DFF and writes a JSP, and it refuses exactly the payloads F24 calls native.** v1.01 (30,720 B), run as `jspgen -p <gc\|ps2\|xbox> <in.dff> <out.jsp>`. It accepts DFFs of **both** version words when they carry no native chunk — the word is irrelevant to it, as F24 found for everything else — and fails cleanly on one that does: `Error: Geometry has native data, this is currently unsupported`, **exit 1**, which makes its failure a status rather than a crash. `-p ps2` and `-p xbox` write **byte-identical** output (md5 `c9f2bdcccec86d74f6f4dc373b57fb7b`); `-p gc` is larger by a vertex-copy section (6,520 vs 3,060 B on the same input) | three MODL payloads extracted from `b1/b101.HOP`: `frag_tiki_wooden_piece.dff` (0x1003ffff, no native) → 36 nodes / 24 tris; `tiki_wooden_bind.dff` (0x1400ffff, no native) → 135 / 104; `newscaster_bind.dff` (native) → refused. Binary from `seilweiss/jspgen` release v1.01, size matched against the GitHub API's published figure |
+| F26 | **A `jspgen` JSP is Xbox-shaped despite the ps2 alias.** Top level is `[0xbeef01, 0xbeef02]`, with `COLL` (`0x4c4f4343`) as a child of `0xbeef01` and the `JSP` marker (`0x50534a`) under `0xbeef02` — the same signature retail Xbox carries on `b1/b101.HOP::b101_sandy_boss_stage_gc_1` (136,012 B). The `-p xbox` output is therefore not obviously the wrong dialect, which is the thing that would have made the ps2 alias useless | `rw_sections` over the generated `.jsp` files and over all **100** retail Xbox `JSP ` payloads, which split into `[0xbeef01, 0xbeef02]` and a `[0x10]` (Clump) family — some retail assets under the `JSP ` code are clump-shaped, not collision |
+| F27 | **A JSP does not name its source DFF, and its surface names do not identify one.** A JSP payload carries per-surface **material** names (`ground_day`, `rock_sand_mtn_purple`, `inivisible_wall`), not a model reference. Matching those against every MODL in the same archive yields overlaps of 3–13 names out of 293–1,323 — 1–4%, i.e. common names colliding, not a link | 183 JSP payloads scanned for printable-ASCII runs; each JSP's name set intersected with each same-archive MODL's. Also: **0 of 184** distinct JSP names match a MODL name in **either** tree, exact or with a `.dff` suffix or with a `_gc` suffix stripped |
+
+**Consequence for `PLAN.md` Phase 3 item 3.** The tool is no longer the blocker; identifying
+the input is. Nothing in either tree says which DFF built which JSP.
+
 ## 6. `.HIP` and `.HOP` are INDEPENDENT archives
 
 | # | fact | how it was measured |
@@ -337,7 +351,7 @@ an empty asset, not an external pointer. This reads every archive (~3.2 GB), so 
 is deliberately **not** part of `--selftest`.
 
 **Numbering.** `F`-numbers belong to this file and form a single contiguous series,
-**F1–F24** — every number means exactly one thing. `PLAN.md`'s conversion and tooling
+**F1–F27** — every number means exactly one thing. `PLAN.md`'s conversion and tooling
 facts use a separate **`P`** series (P1–P6), so the two documents can be cited side by
 side without ambiguity. `hport.py:29` used to read `"SNDS added in F12"`, a fact
 number that never existed; the SNDS fact is part of **F9** and the citation has been
@@ -353,15 +367,17 @@ them via `is_valid()`. **The real conversion load is 248 archives, not 252.**
 Not to be confused with legitimate folders — `New Folder` and `Working` do not
 exist in the base tree.
 
-## 8. External tools (from reconnaissance, not verified by me)
+## 8. External tools (reconnaissance, except `jspgen` — see F25–F27)
 
-Reference for Phase 3 — **I have tested none of these**:
+Reference for Phase 3 — **I have tested none of these**, except `jspgen`, which was run on
+2026-09-22 and whose measurements are F25–F27: that row is now evidence rather than
+reconnaissance, and the rest of this table keeps its caveat.
 
 | tool | use | caveat |
 |---|---|---|
 | Industrial Park | `Edit → Convert Archive`, GameCube→Xbox | converts the container + data assets; does **not** convert texture/model/JSP/sound |
 | Magic.TXD | `RWTX` texture | TXD version `Custom **3.5.0.0**` for BFBB Xbox. **Scriptable? — not verified; decides the schedule** |
-| `seilweiss/jspgen` | regenerates JSP | `-p gc\|ps2\|xbox`; the README says custom DFF is platform-independent and that native GC DFF is unreadable |
+| `seilweiss/jspgen` | regenerates JSP | **Since measured — see F25–F27.** The `-p gc\|ps2\|xbox` CLI is real and it runs here; it refuses native-data DFFs (F24's class) with exit 1, and `ps2` and `xbox` are the same output. What is *not* verified is which DFF to feed it: no JSP names one (F27) |
 | CXBX-Reloaded | test `default.xbe` | **does not render many models** — a wrong version passes the test and then hangs on the console |
 
 ---
