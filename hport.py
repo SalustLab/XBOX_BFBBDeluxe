@@ -379,8 +379,36 @@ def driver_sig(rwtx_dir=None):
     return f"{sig}|rwtx:{st.st_size}:{int(st.st_mtime)}"
 
 
-def load_convert_log():
-    """Last record per archive key. The log is append-only (unlike the ledger)."""
+def convert_log_era(rec):
+    """True when the driver actually received --rwtx for this record.
+
+    Not the same as "rwtx_dir is set", and the difference is not academic:
+    convert_archive records the requested directory but passes it to the driver
+    only on a real conversion. So a `--residue-only --rwtx` record carries
+    an *un-swept* `leftover` under a `driver_sig` byte-identical to a real swept
+    run's. Reading the presence of rwtx_dir as "substitution was applied"
+    mislabels exactly that record - which is also the one record that can make
+    convert's resume treat a never-done conversion as fresh.
+    """
+    return bool(rec.get("rwtx_dir")) and not rec.get("residue_only")
+
+
+def load_convert_log(rwtx=None):
+    """Last record per archive key, optionally narrowed to one configuration.
+
+    The log is append-only, so the default is last-wins: "the configuration that
+    ran last". That is what convert's resume needs, and it is **not** a statement
+    about `out/`. driver_sig folds in the --rwtx index, so an un-swept run
+    supersedes every swept record - and gate_phase1.py has to run un-swept, since
+    its coverage check requires `leftover` to hold every unconvertible-coded asset
+    and a substitution removes its pair. After any gate run, last-wins therefore
+    reports the un-swept residue.
+
+    rwtx=True  -> last-wins among records where substitution was applied
+    rwtx=False -> last-wins among records where it was not
+
+    Pass rwtx=True to read the swept state deliberately instead of by luck.
+    """
     out = {}
     if not os.path.exists(CONVERT_LOG):
         return out
@@ -392,6 +420,8 @@ def load_convert_log():
             try:
                 r = json.loads(line)
             except json.JSONDecodeError:
+                continue
+            if rwtx is not None and convert_log_era(r) != rwtx:
                 continue
             out[r["key"]] = r
     return out
@@ -444,9 +474,16 @@ def convert_archive(rel, timeout, residue_only, rwtx_dir=None):
     src = os.path.join(MOD_ROOT, rel)
     out = os.path.join(OUTDIR, rel)
     started = time.time()
+    # A residue-only run measures, it does not substitute, so it must not claim the
+    # swept signature: the driver never receives --rwtx on that path (see below), and
+    # a sig that says otherwise is indistinguishable from a real swept run while
+    # holding un-swept leftover. That single record is what convert_log_era() exists
+    # to disbelieve, and what could make convert's resume treat an undone conversion
+    # as fresh. Keep the two uses derived from one value so they cannot drift again.
+    effective_rwtx = rwtx_dir if not residue_only else None
     rec = {"key": key, "rel": rel, "in_path": src,
            "out_path": None if residue_only else out, "residue_only": residue_only,
-           "driver_sig": driver_sig(rwtx_dir)}
+           "driver_sig": driver_sig(effective_rwtx)}
     if rwtx_dir is not None:
         rec["rwtx_dir"] = rwtx_dir
     try:
@@ -460,8 +497,8 @@ def convert_archive(rel, timeout, residue_only, rwtx_dir=None):
 
     os.makedirs(os.path.dirname(out), exist_ok=True)
     cmd = [DRIVER, "--in", src, "--out", out] + (["--dry-run"] if residue_only else [])
-    if rwtx_dir is not None and not residue_only:
-        cmd += ["--rwtx", rwtx_dir]
+    if effective_rwtx is not None:
+        cmd += ["--rwtx", effective_rwtx]
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -672,7 +709,13 @@ def compare(recs, args):
               file=sys.stderr)
         return 2
 
-    log = load_convert_log()
+    # rwtx=False: this verb asks what the MOD SOURCE contains that retail could
+    # supply a twin for, and that is a property of the source tree - it does not
+    # change with how much of it has been converted. Last-wins would make the answer
+    # depend on which configuration ran last: measured 2026-09-22, the substitutable
+    # set reads 29,843 from the source era but 18,269 from the swept era, because a
+    # substitution removes its pair from `leftover`. Same tree, different number.
+    log = load_convert_log(rwtx=False)
     targets, base_of, missing = substitutable(recs, log)
     if missing:
         print(f"compare: no convert-log record for {len(missing)} mod archives. "
@@ -1589,6 +1632,24 @@ def selftest():
                   f"{info['platform'] if info else None}")
     print(f"  [{'ok' if ok else 'FAIL'}] RWTX encode Particle_cloud: {detail}")
     bad += 0 if ok else 1
+
+    # The convert-log era predicate, on synthetic records - no fixture, because the
+    # log is derived state and --selftest must run without one. The trap this pins:
+    # a `--residue-only --rwtx` run records the directory but never passes it to the
+    # driver (see convert_archive), so its leftover is un-swept while its driver_sig
+    # claims the swept configuration - byte-for-byte the sig a real swept run writes.
+    # Reading "was rwtx_dir set" as "was substitution applied" therefore mislabels it,
+    # and NEXT_PHASE.md §1's last-wins problem becomes unfixable.
+    era_cases = [
+        ({}, False),                                       # pre-rwtx era
+        ({"residue_only": True}, False),                   # un-swept measurement
+        ({"rwtx_dir": "d"}, True),                         # substituted
+        ({"rwtx_dir": "d", "residue_only": True}, False),  # records it, never passed it
+    ]
+    wrong = [(r, want) for r, want in era_cases if convert_log_era(r) != want]
+    print(f"  [{'ok' if not wrong else 'FAIL'}] convert-log era predicate: "
+          f"{len(era_cases) - len(wrong)}/{len(era_cases)} records classified")
+    bad += 0 if not wrong else 1
 
     print("\nSELFTEST " + ("OK" if not bad else f"FAILED ({bad})"))
     return 1 if bad else 0
