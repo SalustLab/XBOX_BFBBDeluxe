@@ -130,19 +130,60 @@ and JSP.
 > real `GetUnconvertableAssets()`, in Phase 1.** To resolve: confront the two
 > lists.
 
-## 6. The `.HIP` / `.HOP` pair
+## 6. `.HIP` and `.HOP` are INDEPENDENT archives
 
-`.HIP` and `.HOP` are **a pair**: the HIP's `AHDR` stores the offset+size of the
-assets, which live in the HOP. Mixing platforms breaks the offsets.
+| # | fact | how it was measured |
+|---|---|---|
+| F19 | `.HIP` and `.HOP` are **separate, self-contained** HIPA archives. Each has its own index, and every payload lives inside the file that references it. There is no cross-file offset | 369 archives, 236,607 `AHDR` entries, 0 pointing outside their own file |
+
+> **This section previously claimed the opposite** — that `.HIP` and `.HOP` form a
+> *pair*, that "mixing platforms breaks the offsets", and that four files required
+> the retail GameCube ISO. That was wrong; it is corrected here by measurement
+> (2026-09-22). `PLAN.md` F12 already stated the correct version.
+
+Each file carries its own `PACK`/`PLAT`/`DICT`/`STRM` **and its own asset index**.
+The pairing is a **GUI convenience only**: Industrial Park's Open Level dialog
+opens the companion file as a second, independent editor, auto-filling the path by
+filename convention (`OpenLevel.cs:76-84`, `:129-148`).
 
 | case | files |
 |---|---|
-| full pair in the mod | most |
-| **split across the trees** — the mod ships a GC side, the Xbox base the other | `b2/b201.HIP`, `sp/sppa.HOP`, `sp/spsb.HOP`, `sp/spsc.HOP` |
-| self-contained, no HOP by design | `boot.HIP`, `font.HIP`, `plat.HIP`, `mn/mnu4.HIP`, `mn/mnu5.HIP`, `mn-pal/mnu4.HIP`, `mn-pal/mnu5.HIP` |
+| has a sibling of the same name in the tree | most |
+| **no sibling** — self-contained by design | `boot.HIP`, `font.HIP`, `plat.HIP`, `mn/mnu4.HIP`, `mn/mnu5.HIP`, `mn-pal/mnu4.HIP`, `mn-pal/mnu5.HIP` |
+| previously called "split across the trees" | `b2/b201.HIP`, `sp/sppa.HOP`, `sp/spsb.HOP`, `sp/spsc.HOP` — **not split**; each converts on its own |
 
-The 4 split ones **require the retail GameCube ISO** to form valid GC pairs
-before converting. Without it, there is no way to convert those 4 correctly.
+**Consequence: the retail GameCube ISO is not required.** This removes a hard
+blocker from Phase 1.
+
+Verification — for every `AHDR` (offset at +16, length at +20, layout F10), assert
+the payload ends inside its own file:
+
+```python
+import os
+for path in archives:                                   # every .HIP and every .HOP
+    size = os.path.getsize(path)
+    data = open(path, "rb").read()
+    i = 0
+    while True:
+        i = data.find(b"AHDR", i)
+        if i < 0:
+            break
+        if 0x20 <= int.from_bytes(data[i + 4:i + 8], "big") <= 0x800:
+            off = int.from_bytes(data[i + 16:i + 20], "big")
+            ln = int.from_bytes(data[i + 20:i + 24], "big")
+            assert off + ln <= size, (path, off, ln)    # never fires
+        i += 8
+```
+
+Some files end their last asset exactly at EOF (`mod sp/spsc.HOP`: 1,842,976 ==
+filesize). The one entry that looked like a violation was `offset=0, length=0` —
+an empty asset, not an external pointer. This reads every archive (~3.2 GB), so it
+is deliberately **not** part of `--selftest`.
+
+**Numbering note.** This fact is F12 in `PLAN.md`. `hport.py:29` also says
+`"SNDS added in F12"` — a different fact sharing the number. The collision is
+unresolved and recorded in `PLAN.md` §"Open reconciliation items". Facts added here
+skip F12–F18 to avoid deepening it.
 
 ## 7. Junk in the package
 
