@@ -28,6 +28,7 @@ namespace BfbbConvert
         {
             string inPath = null;
             string outPath = null;
+            string rwtxDir = null;
             bool dryRun = false;
 
             for (int i = 0; i < args.Length; i++)
@@ -42,6 +43,10 @@ namespace BfbbConvert
                         if (++i >= args.Length) { Console.Error.WriteLine("--out needs a value"); return ExitFatal; }
                         outPath = args[i];
                         break;
+                    case "--rwtx":
+                        if (++i >= args.Length) { Console.Error.WriteLine("--rwtx needs a value"); return ExitFatal; }
+                        rwtxDir = args[i];
+                        break;
                     case "--dry-run":
                         dryRun = true;
                         break;
@@ -53,7 +58,8 @@ namespace BfbbConvert
 
             if (string.IsNullOrEmpty(inPath) || string.IsNullOrEmpty(outPath))
             {
-                Console.Error.WriteLine("usage: bfbbconvert --in <archive> --out <archive> [--dry-run]");
+                Console.Error.WriteLine("usage: bfbbconvert --in <archive> --out <archive> "
+                                        + "[--rwtx <dir>] [--dry-run]");
                 return ExitFatal;
             }
 
@@ -75,6 +81,9 @@ namespace BfbbConvert
                     LegacySave = true
                 };
 
+                if (rwtxDir != null)
+                    LoadRwtxOverrides(rwtxDir, inPath, archive);
+
                 // OpenFile detects the source platform, game and endianness from the
                 // file itself (:166-185). The target is set afterwards, so the payload
                 // is parsed Big-endian and written Little-endian.
@@ -92,6 +101,7 @@ namespace BfbbConvert
                 // Named for what it is: the count of unconvertible assets, not a count of
                 // substitutions. Nothing substitutes - an unconvertible asset that has a
                 // retail twin still has it only after Phase 3.
+                fields.Add("\"rwtx_overrides\":" + archive.Substituted.Count);
                 fields.Add("\"leftover_occurrences\":" + archive.Leftover.Count);
                 fields.Add("\"leftover\":" + JsonArray(archive.Leftover));
                 fields.Add("\"generic\":" + JsonArray(archive.Generic));
@@ -143,6 +153,43 @@ namespace BfbbConvert
             Console.Out.WriteLine("{" + string.Join(",", fields) + "}");
             Console.Out.Flush();
             return error == null ? ExitOk : ExitArchiveFailed;
+        }
+
+        /// <summary>Load the `hport rwtx --emit` index for this archive only.
+        ///
+        /// index.tsv is "mod_rel \t pair \t payload", with rel relative to MOD_ROOT
+        /// and mod_rel written with forward slashes. The driver is handed --in as an
+        /// absolute path, so a row belongs to this archive when the normalized path
+        /// ends in "/" + mod_rel - the separator is part of the test, or b1/b101.HOP
+        /// would claim xb1/b101.HOP.
+        ///
+        /// A missing index is an error rather than a silent no-op: silently converting
+        /// without the overrides produces a tree that looks converted and is not, which
+        /// is the failure mode this pipeline exists to avoid.
+        ///
+        /// An index with no row for this archive is NOT an error - a .HIP carries no
+        /// RWTX at all, and so do the mod archives whose textures are already
+        /// Xbox-shaped. The count is reported as rwtx_overrides instead, and hport
+        /// compares it against the index it handed over; that check has no false
+        /// positives and still catches a stale or mis-targeted emit.</summary>
+        private static void LoadRwtxOverrides(string dir, string inPath, HeadlessArchive archive)
+        {
+            string index = Path.Combine(dir, "index.tsv");
+            if (!File.Exists(index))
+                throw new FileNotFoundException("--rwtx has no index.tsv: " + index);
+
+            string normalized = inPath.Replace('\\', '/');
+            foreach (string line in File.ReadLines(index))
+            {
+                string[] parts = line.Split('\t');
+                if (parts.Length != 3 || parts[0] == "mod_rel")
+                    continue;
+                if (!normalized.EndsWith("/" + parts[0], StringComparison.Ordinal))
+                    continue;
+                archive.RwtxOverrides[parts[1]] =
+                    File.ReadAllBytes(Path.Combine(dir, parts[2]));
+            }
+
         }
 
         /// <summary>SharpRenderer's static placeholder geometry is built by its device

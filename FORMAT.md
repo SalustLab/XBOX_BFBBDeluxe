@@ -212,6 +212,39 @@ Verify with `hport.py --selftest` (asserts the F17 raster on the fixture and tha
 both MODL dialects are reachable) and `hport classify` re-run — identical output,
 since the verb is read-only.
 
+### The GameCube raster, byte for byte (F20–F23, measured 2026-09-22)
+
+Measured with `python hport.py rwtx` (Phase 3.1's verb; read-only without
+`--emit`) and by hand against the file. `gc_rwtx_body` refuses any payload whose
+level table does not sum to the recorded size, so these are asserted against the
+tree rather than assumed: it reads **12,911 of 12,911** RWTX occurrences with no
+refusals.
+
+| # | fact | how it was measured |
+|---|---|---|
+| F20 | **A GameCube `RWTX` raster body is `preamble(104) │ palette │ BE u32 totalMipMapDataSize │ levels`.** The preamble is `platformType(4) addr/filter(4) gcnUnknown(16) name(32) alphaName(32) rasterFormat(4) w/h(4) depth/mips/type/comp(4) u32(4)`. The palette is **16-bit** entries — 256 × BE u16 (512 B) when `RASTER_PAL8`, 32 B when `RASTER_PAL4`, absent otherwise. **The Xbox side has neither the trailing u32 nor a 16-bit palette**: its palette entries are 32-bit, which is the concrete content of F17's "re-encode" for the paletted class | `Particle_cloud` 104+512+4+4096 = 4716 exact; `chr_fish_C` 104+0+4+2816 = 2924 exact; `reel2` 104+0+4+349632 = 349740 exact |
+| F21 | **A mip level is a whole number of tiles, 32 B each (64 B at 32bpp).** The *pixel* footprint of a 32-byte tile is what varies by format: **8×8 at 4bpp, 8×4 at 8bpp, 4×4 at 16bpp**. A per-level "round the raw size up to 32" rule fits every square family and is **wrong** for the rest — `32×8` at 4bpp is 4+2+1+1+1+1 tiles = **320 B**, not 288 | `hport.py --selftest` asserts the level table on three families; the 4 non-square cases it used to refuse all resolve under the tile rule |
+| F22 | **Retail's own texture vocabulary is mostly 8-bit paletted, and contains no DXT at all.** All **6,312** retail Xbox `RWTX` payloads are platformType 5: `PAL8\|C888` (0x2600) **4,519** · `C8888` (0x0500) 1,185 · `C888` (0x0600) 349 · `PAL8\|C8888` 197 · `C888` comp 12 55 · `PAL4\|C888` 7. DXT-family rasters: **zero** | `python hport.py rwtx`'s retail scan, or the same walk over `ledger.jsonl`'s `base` records |
+| F23 | **The depth-4 majority is CMPR, not paletted `CI4`.** It carries no palette region and no `RASTER_PAL4`/`RASTER_PAL8` bit, so it cannot be paletted. Decoding it as DXT1 with **big-endian endpoints** renders a coherent texture where the little-endian reading renders DXT noise | `hport classify` used to report these as `gc-paletted` because it tested `bitDepth <= 8`, which is true of both; it now reads the colour model out of `rasterFormatFlags` (0x0F00) and reports `gc-cmpr` |
+
+`F17`'s "3.454×" describes **one** texture, `Particle_cloud`, and retail choosing
+32bpp for it. Across the whole residue the same policy would cost **+681 MiB**
+(148.5 → ~829 MiB) against `PLAN.md` Phase 5's 1.71 GiB budget, because retail
+chooses 32bpp for only 1,589 of its 6,312 textures. Bit-depth preserving targets
+cost **+256 MiB** (148.5 → 404.4 MiB): 4bpp CMPR widens to 16bpp `C565`/`C4444`
+(8,621 + 1,513), 8bpp stays 8bpp with a widened palette (2,336 — indices are
+copied verbatim, so no quantiser is needed), 32bpp and 16bpp are re-stamped
+(289 + 152).
+
+**`P4`'s stated reason for rejecting `txdgen` is wrong, though its conclusion
+holds.** `targetVersion` is *ignored* under `targetPlatform=XBOX`: asked for
+VC/3.4.0.3 it emitted `0x1803ffff` with platform word **9** and the raster in a
+`0x09` child section. Its README says its XBOX target is **GTA: San Andreas
+Xbox**. It is a *different Xbox dialect*, not a version word away — so
+re-stamping could not have worked either. Measured by running it from a scratch
+copy of `IndustrialPark/Resources/txdgen_1.0/`; it is ini-driven and takes no
+argv.
+
 ## 6. `.HIP` and `.HOP` are INDEPENDENT archives
 
 | # | fact | how it was measured |

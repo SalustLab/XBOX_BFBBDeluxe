@@ -35,6 +35,20 @@ namespace BfbbConvert
         /// <summary>Assets that fail to serialize for the target platform.</summary>
         public readonly List<string> BuildErrors = new List<string>();
 
+        /// <summary>Replacement RWTX payloads, keyed "RWTX:name", from `hport rwtx
+        /// --emit`. Python owns the byte-level transcode because it owns the format
+        /// facts (FORMAT.md); the driver only substitutes them. It has to be the
+        /// driver, because Python has no HIP/HOP writer - parse_entries drops the
+        /// assetID at AHDR+8 and never reads ADBG.alignment - and a re-encode changes
+        /// payload size, so offsets, padding and the AHDR all have to move.</summary>
+        public readonly Dictionary<string, byte[]> RwtxOverrides =
+            new Dictionary<string, byte[]>(StringComparer.Ordinal);
+
+        /// <summary>Pairs whose payload was replaced. IsUnconvertable matches
+        /// AssetGeneric, so without this a substituted texture would GAIN a residue
+        /// entry instead of losing one.</summary>
+        public readonly HashSet<string> Substituted = new HashSet<string>(StringComparer.Ordinal);
+
         /// <summary>Build every asset the way BuildHipFile does, so a write failure is
         /// attributable: SetGame (:327), then the AHDR (:330). Save() reports its own
         /// failures through a dialog (:313) and a dialog is not a reason - and for the
@@ -76,6 +90,19 @@ namespace BfbbConvert
         protected override Asset TryCreateAsset(Section_AHDR AHDR, Game game, Endianness endianness,
                                                 bool showMessageBox, ref AssetError error)
         {
+            // A transcoded RWTX replaces its payload wholesale. Returning it here
+            // rather than letting IP parse it is the same passthrough seam as the
+            // catch below, pointed at one asset class on purpose.
+            if (AHDR.assetType == AssetType.Texture)
+            {
+                string pair = Code(AHDR.assetType) + ":" + AHDR.ADBG.assetName;
+                if (RwtxOverrides.TryGetValue(pair, out byte[] replacement))
+                {
+                    Substituted.Add(pair);
+                    return new TranscodedAsset(AHDR, game, endianness, replacement);
+                }
+            }
+
             try
             {
                 return CreateAsset(AHDR, game, endianness);
@@ -102,12 +129,36 @@ namespace BfbbConvert
                 if (!IsUnconvertable(asset))
                     continue;
                 string pair = Code(asset.assetType) + ":" + asset.assetName;
+                if (Substituted.Contains(pair))
+                    continue;    // transcoded, so it is not residue any more
                 Leftover.Add(pair);
                 if (asset is AssetGeneric || asset is AssetGenericBase)
                     Generic.Add(pair);
             }
             Leftover.Sort(StringComparer.Ordinal);
             Generic.Sort(StringComparer.Ordinal);
+        }
+
+        /// <summary>An AssetGeneric whose bytes are deliberate, so IP's load-time build
+        /// test cannot undo the substitution.
+        ///
+        /// AddAssetToDictionary tests every asset with fast=true: it rebuilds the AHDR
+        /// and, when the result differs from the original, replaces the asset with a
+        /// fresh AssetGeneric built from the ORIGINAL bytes (:715-740). A substituted
+        /// RWTX differs by definition - that is the whole point - so without this flag
+        /// the replacement is thrown away silently and the output keeps its GameCube
+        /// payload while the run still reports the override as applied. Same flag, same
+        /// reason, as the vendor's own AssetPARS (:172).</summary>
+        private sealed class TranscodedAsset : AssetGeneric
+        {
+            public TranscodedAsset(Section_AHDR AHDR, Game game, Endianness endianness,
+                                   byte[] data)
+                : base(AHDR, game, endianness)
+            {
+                Data = data;
+            }
+
+            public override bool SkipBuildTesting => true;
         }
 
         private static bool IsUnconvertable(Asset asset) =>

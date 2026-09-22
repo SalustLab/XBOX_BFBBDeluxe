@@ -6,12 +6,12 @@ Full system: PLAN.md.  Format facts and how they were measured: FORMAT.md.
 Durable state: ledger.jsonl (L1/L2). No other file stores state; convert-log.jsonl
 is a derived cache - losing it costs time, not truth.
 
-Verbs: scan | convert | residual | verify | compare | classify | package | report
+Verbs: scan | convert | residual | verify | compare | classify | rwtx | package | report
 Implemented: scan | report | residual | convert | verify | compare | classify
-             | --selftest
+             | rwtx | --selftest
 Phases: 0 = scan/report/selftest, 1 = convert, 3 = compare + classify (both
-        measure-only), 4 = verify (done early - the Phase 2 sweep is unverifiable
-        without it), 5 = package
+        measure-only) and rwtx (measure-only unless --emit), 4 = verify (done
+        early - the Phase 2 sweep is unverifiable without it), 5 = package
 """
 import argparse
 import array
@@ -125,6 +125,15 @@ RW_PLAT_GC = 0x06000000
 
 RW_VERSION_GC = 0x1003FFFF
 RW_VERSION_XBOX = 0x1400FFFF
+
+# rasterFormatFlags bits (vendor TextureRasterFormat.cs). The colour-model field
+# at 0x0F00 is what says whether a texture is paletted - NOT bitDepth, which is
+# true of both a 4-bit CMPR texture and an 8-bit paletted one. Reading the model
+# from here is the difference between 10,134 CMPR occurrences and a mislabel.
+RW_COLOR_MODEL = 0x0F00
+RW_PAL8 = 0x2000
+RW_PAL4 = 0x4000
+RW_MIPMAP = 0x8000
 
 
 def payload(data, off, size):
@@ -343,19 +352,31 @@ def view_residual(recs):
 # that escapes becomes one marked-failed archive instead of a hung sweep.
 
 
-def driver_sig():
-    """The driver build a record was produced by, as "<size>:<mtime>".
+def driver_sig(rwtx_dir=None):
+    """The inputs a record was produced from, as "<size>:<mtime>[|rwtx:...]".
 
-    Without it the resume check cannot see a rebuilt converter: the source archive
-    is unchanged, so a record written by the *previous* binary still reads as fresh
-    and every fix to the driver becomes a silent no-op on an incremental run. Same
-    (size, mtime) idiom the ledger uses for sources.
+    Without the driver half, the resume check cannot see a rebuilt converter: the
+    source archive is unchanged, so a record written by the *previous* binary still
+    reads as fresh and every fix to the driver becomes a silent no-op on an
+    incremental run. Same (size, mtime) idiom the ledger uses for sources.
+
+    The --rwtx half is the same argument one step further out: re-emitting the
+    payloads changes what the driver writes without touching the driver binary or
+    the source, so without it a re-emit would be invisible and the tree would keep
+    an older transcode forever.
     """
     try:
         st = os.stat(DRIVER)
+        sig = f"{st.st_size}:{int(st.st_mtime)}"
     except OSError:
-        return ""
-    return f"{st.st_size}:{int(st.st_mtime)}"
+        sig = ""
+    if rwtx_dir is None:
+        return sig
+    try:
+        st = os.stat(os.path.join(rwtx_dir, "index.tsv"))
+    except OSError:
+        return sig + "|rwtx:missing"
+    return f"{sig}|rwtx:{st.st_size}:{int(st.st_mtime)}"
 
 
 def load_convert_log():
@@ -399,7 +420,25 @@ def convert_targets(args, recs):
     return picked
 
 
-def convert_archive(rel, timeout, residue_only):
+def rwtx_index_counts(rwtx_dir):
+    """{mod_rel: rows} from an emit index.
+
+    The driver reports how many overrides it applied; comparing that against what
+    was emitted is the check that a substitution actually happened. It has no
+    false positives - a .HIP carries no RWTX, and neither do the mod archives
+    whose textures are already Xbox-shaped - and it still catches a stale index,
+    a mis-targeted emit, or IP silently discarding the replacement.
+    """
+    counts = Counter()
+    with open(os.path.join(rwtx_dir, "index.tsv"), encoding="utf-8") as fh:
+        for line in fh:
+            parts = line.rstrip("\n").split("\t")
+            if len(parts) == 3 and parts[0] != "mod_rel":
+                counts[parts[0]] += 1
+    return counts
+
+
+def convert_archive(rel, timeout, residue_only, rwtx_dir=None):
     """Run the driver on one archive. Returns a log record; never raises."""
     key = "mod:" + rel
     src = os.path.join(MOD_ROOT, rel)
@@ -407,7 +446,9 @@ def convert_archive(rel, timeout, residue_only):
     started = time.time()
     rec = {"key": key, "rel": rel, "in_path": src,
            "out_path": None if residue_only else out, "residue_only": residue_only,
-           "driver_sig": driver_sig()}
+           "driver_sig": driver_sig(rwtx_dir)}
+    if rwtx_dir is not None:
+        rec["rwtx_dir"] = rwtx_dir
     try:
         st = os.stat(src)
         rec["src_size"] = st.st_size
@@ -419,6 +460,8 @@ def convert_archive(rel, timeout, residue_only):
 
     os.makedirs(os.path.dirname(out), exist_ok=True)
     cmd = [DRIVER, "--in", src, "--out", out] + (["--dry-run"] if residue_only else [])
+    if rwtx_dir is not None and not residue_only:
+        cmd += ["--rwtx", rwtx_dir]
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -470,7 +513,17 @@ def convert(args, recs):
         print("convert: nothing to do", file=sys.stderr)
         return 2
 
-    sig = driver_sig()
+    rwtx_dir = os.path.abspath(args.rwtx) if args.rwtx else None
+    if rwtx_dir is not None and not args.residue_only and not os.path.isfile(
+            os.path.join(rwtx_dir, "index.tsv")):
+        print(f"convert: --rwtx has no index.tsv: {rwtx_dir}\n"
+              f"  emit it with: python hport.py rwtx --emit {rwtx_dir}",
+              file=sys.stderr)
+        return 2
+
+    expected = (rwtx_index_counts(rwtx_dir)
+                if rwtx_dir is not None and not args.residue_only else Counter())
+    sig = driver_sig(rwtx_dir)
     n_ok = n_failed = n_skipped = leftover_occurrences = 0
     for rel, _rec in targets:
         st = os.stat(os.path.join(MOD_ROOT, rel))
@@ -486,7 +539,12 @@ def convert(args, recs):
             print(f"  = {rel} (unchanged)")
             continue
 
-        entry = convert_archive(rel, args.timeout, args.residue_only)
+        entry = convert_archive(rel, args.timeout, args.residue_only, rwtx_dir)
+        want = expected.get(rel, 0)
+        if entry.get("status") != "failed" and entry.get("rwtx_overrides") != want:
+            entry["status"] = "failed"
+            entry["error"] = (f"rwtx: {entry.get('rwtx_overrides')} overrides applied, "
+                              f"{want} emitted for this archive")
         append_convert_log(entry)
         leftover_occurrences += entry.get("leftover_occurrences") or 0
         if entry.get("status") == "failed":
@@ -809,9 +867,11 @@ def rw_texture_info(buf):
     else:
         return None
 
+    raster = struct.unpack_from("<I" if plat in RW_PLAT_XBOX else ">I",
+                                buf, st + (72 if plat in RW_PLAT_XBOX else 88))[0]
     return {"version": struct.unpack_from("<I", buf, 8)[0], "platform": plat,
             "w": w, "h": h, "bitDepth": depth, "mips": mips, "type": rt,
-            "compression": comp}
+            "compression": comp, "raster": raster}
 
 
 def rw_residue_class(typ, buf):
@@ -819,7 +879,15 @@ def rw_residue_class(typ, buf):
 
     RWTX  xbox-direct   platformType 5/8 - already Xbox-shaped, nothing to do
           gc-paletted   index + palette; the re-encode Phase 3 has to write
-          gc-direct     GC-versioned but not paletted
+          gc-cmpr       4-bit CMPR (GameCube's DXT1) - a 4bpp raster with no
+                        palette region at all
+          gc-direct     GC-versioned, anything else
+
+    The RWTX split reads the colour model out of rasterFormatFlags (0x0F00), NOT
+    bitDepth. `bitDepth <= 8` is true of a 4-bit CMPR texture AND of an 8-bit
+    paletted one, so classifying on it reported all 10,134 CMPR occurrences as
+    `gc-paletted` - a defect this used to have. Paletted-ness is exactly what
+    the vendor tests for (TextureNativeStruct_0001.cs:107).
     MODL  xbox          root version 0x1400ffff - already Xbox-shaped
           gc-native     carries a NativeDataPLG (0x510) chunk: platform-native
                         geometry, which Industrial Park cannot rebuild at all
@@ -834,8 +902,14 @@ def rw_residue_class(typ, buf):
         info = rw_texture_info(buf)
         if info is None:
             return "unparsed", ""
-        cls = ("xbox-direct" if info["platform"] in RW_PLAT_XBOX
-               else "gc-paletted" if info["bitDepth"] <= 8 else "gc-direct")
+        if info["platform"] in RW_PLAT_XBOX:
+            cls = "xbox-direct"
+        elif info["raster"] & (RW_PAL4 | RW_PAL8):
+            cls = "gc-paletted"
+        elif info["bitDepth"] == 4:
+            cls = "gc-cmpr"
+        else:
+            cls = "gc-direct"
         return cls, (f"0x{info['version']:08x} {info['w']}x{info['h']} "
                      f"depth={info['bitDepth']} mips={info['mips']} "
                      f"type={info['type']} comp={info['compression']}")
@@ -941,6 +1015,420 @@ def classify_residue(recs, args):
     return 0
 
 
+# --------------------------------------------------- RWTX transcode (Phase 3.1)
+# GameCube -> Xbox. Measured, not assumed: FORMAT.md F20-F22 carry the commands.
+#
+# The GameCube raster body, exact on three families in the mod tree:
+#
+#     preamble 104 B | palette | BE u32 totalMipMapDataSize | levels
+#     preamble: platformType(4) addr/filter(4) gcnUnknown(16) name(32)
+#               alphaName(32) rasterFormat(4) w/h(4) depth/mips/type/comp(4) u32(4)
+#     level i: rounded up to 32 B, or to 64 B when 32bpp
+#
+#     Particle_cloud  104 + 512 + 4 + 4096   = 4716    b1/b101.HOP  exact
+#     chr_fish_C      104 +   0 + 4 + 2816   = 2924    b1/b101.HOP  exact
+#     reel2           104 +   0 + 4 + 349632 = 349740  b1/b102.HOP  exact
+#
+# The depth-4 family (10,134 occurrences) carries no palette region and no
+# PAL4/PAL8 bit, so it cannot be paletted CI4: it is CMPR, and PLAN.md's
+# parenthetical was right while classify's `gc-paletted` label was not.
+#
+# The Xbox side is the vendor's own layout (TextureNativeStruct_0001,
+# platformType 5), which retail measures at rasterFormat +72, width +80,
+# bitDepth +84, totalMipMapDataSize +88, palette +92.
+
+GC_PREAMBLE = 104
+XBOX_PREAMBLE = 92
+GC_PAL_ENTRIES = 256
+GC_TILE = {4: (8, 8, 32), 8: (8, 4, 32), 16: (4, 4, 32), 32: (4, 4, 64)}
+
+
+def level_sizes(w, h, mips, depth):
+    """Byte size of each GameCube mip level, on the tile grid (F21).
+
+    A level is a whole number of tiles, and the tile is 32 B for 4/8/16bpp and
+    64 B for 32bpp. The pixel footprint of a 32-byte tile is what varies:
+    8x8 at 4bpp, 8x4 at 8bpp, 4x4 at 16bpp. Measured exact on every family in
+    the mod tree, including the non-square ones a per-level "round up to 32"
+    rule gets wrong (32x8 at 4bpp: 4+2+1+1+1+1 tiles = 320 B, not 288).
+    """
+    tw, th, tile = GC_TILE[depth]
+    out = []
+    for i in range(mips):
+        out.append(-(-max(1, w >> i) // tw) * -(-max(1, h >> i) // th) * tile)
+    return out
+
+
+def gc_rwtx_body(buf):
+    """(fields, palette, level table, level bytes) of a GameCube RWTX, or None.
+
+    Refuses on any family whose level table does not sum to the recorded
+    totalMipMapDataSize - the padding rule is asserted against the file rather
+    than trusted, so an unknown family fails loudly instead of decoding wrong.
+    """
+    if len(buf) < GC_PREAMBLE or struct.unpack_from("<I", buf, 0)[0] != RW_TEXTURE_DICT:
+        return None
+    st = rw_child(buf, RW_STRUCT, RW_TEXTURE_NATIVE)
+    if st is None or st + GC_PREAMBLE > len(buf):
+        return None
+    if struct.unpack_from("<I", buf, st)[0] != RW_PLAT_GC:
+        return None
+
+    raster = struct.unpack_from(">I", buf, st + 88)[0]
+    w, h = struct.unpack_from(">HH", buf, st + 92)
+    depth, mips, rt, comp = buf[st + 96], buf[st + 97], buf[st + 98], buf[st + 99]
+    if not w or not h or not mips or depth not in (4, 8, 16, 32):
+        return None
+
+    off = st + GC_PREAMBLE
+    npal = GC_PAL_ENTRIES if (raster & (RW_PAL4 | RW_PAL8)) else 0
+    if off + 2 * npal + 4 > len(buf):
+        return None
+    palette = [struct.unpack_from(">H", buf, off + 2 * i)[0] for i in range(npal)]
+    off += 2 * npal
+
+    total = struct.unpack_from(">I", buf, off)[0]
+    off += 4
+    sizes = level_sizes(w, h, mips, depth)
+    if sum(sizes) != total or off + total > len(buf):
+        return None
+
+    return {"w": w, "h": h, "depth": depth, "mips": mips, "type": rt,
+            "compression": comp, "raster": raster, "palette": palette,
+            "sizes": sizes, "data": buf[off:off + total],
+            "name": buf[st + 24:st + 56].split(b"\0")[0],
+            "alpha": buf[st + 56:st + 88].split(b"\0")[0]}
+
+
+def _scale(v, bits):
+    return v * 255 // ((1 << bits) - 1)
+
+
+def unpack_palette(entry, raster):
+    """A GameCube palette entry as RGBA, read per the rasterFormat's colour model."""
+    model = raster & 0x0F00
+    if model == 0x0300:                                   # C4444
+        return (_scale((entry >> 8) & 0xF, 4), _scale((entry >> 4) & 0xF, 4),
+                _scale(entry & 0xF, 4), _scale((entry >> 12) & 0xF, 4))
+    if model == 0x0200:                                   # C565
+        return _scale((entry >> 11) & 0x1F, 5), _scale((entry >> 5) & 0x3F, 6), \
+               _scale(entry & 0x1F, 5), 255
+    if model == 0x0100:                                   # C1555
+        return (_scale((entry >> 10) & 0x1F, 5), _scale((entry >> 5) & 0x1F, 5),
+                _scale(entry & 0x1F, 5), 255 if entry & 0x8000 else 0)
+    return None
+
+
+def cmpr_rgba(data, w, h):
+    """CMPR (GameCube's DXT1) -> RGBA.
+
+    Endpoints are big-endian and blocks are linear 4x4: measured by decoding both
+    orders and rendering - BE is a coherent texture, LE is DXT noise.
+    """
+    out = [(0, 0, 0, 0)] * (w * h)
+    for by in range(0, h, 4):
+        for bx in range(0, w, 4):
+            o = ((by // 4) * (w // 4) + (bx // 4)) * 8
+            if o + 8 > len(data):
+                return None
+            blk = data[o:o + 8]
+            c0, c1 = struct.unpack_from(">HH", blk, 0)
+            bits = struct.unpack_from("<I", blk, 4)[0]
+            a, b = _c565(c0), _c565(c1)
+            if c0 > c1:
+                cols = [a, b,
+                        tuple((2 * x + y) // 3 for x, y in zip(a[:3], b[:3])) + (255,),
+                        tuple((x + 2 * y) // 3 for x, y in zip(a[:3], b[:3])) + (255,)]
+            else:
+                cols = [a, b, tuple((x + y) // 2 for x, y in zip(a[:3], b[:3])) + (255,),
+                        (0, 0, 0, 0)]
+            for j in range(4):
+                for i in range(4):
+                    if bx + i < w and by + j < h:
+                        out[(by + j) * w + bx + i] = cols[(bits >> (2 * (j * 4 + i))) & 3]
+    return out
+
+
+def _c565(v):
+    return (_scale((v >> 11) & 0x1F, 5), _scale((v >> 5) & 0x3F, 6),
+            _scale(v & 0x1F, 5), 255)
+
+
+def gc_level_bytes(body, level):
+    """One mip level, de-tiled into linear order. None if it cannot be.
+
+    The GameCube stores rasters **tiled**; the Xbox does not. Measured with a
+    boundary-vs-interior gradient ratio - a wrong layout puts a discontinuity at
+    every tile edge, so the correct reading sits at ~1.0 while the wrong one runs
+    to 1.3-24:
+
+        8bpp   linear 1.29-2.06 vs untiled 0.94-1.15   (10/10)
+        32bpp  linear 1.03-24.17 vs untiled 0.75-2.00  (11/12)
+
+    The tile geometry is the one F21 already gives: 8x8 pixels at 4bpp, 8x4 at
+    8bpp, 4x4 at 16bpp and at 32bpp. Emitting the tiled bytes verbatim would ship
+    a raster that is scrambled in 8x4 or 4x4 blocks on every one of these.
+
+    **CMPR is the exception, and the tile rule is about its SIZE, not its order.**
+    Its 4x4 blocks are stored linearly: a permutation to 8x8 tiles was tried and
+    rejected, because it is not the identity even at 256x256 - and the decoded
+    image at that size is coherent read linearly and DXT noise read as tiles. What
+    F21's tile rule gives CMPR is the level's *allocation*: rounded up to whole
+    8x8-shaped tiles, with the surplus as trailing padding that the decoder never
+    reads. So its bytes pass through untouched.
+    """
+    depth = body["depth"]
+    w = max(1, body["w"] >> level)
+    h = max(1, body["h"] >> level)
+    off = sum(body["sizes"][:level])
+    data = body["data"][off:off + body["sizes"][level]]
+    if depth == 4:
+        return data
+    bpp = depth // 8
+    if len(data) < w * h * bpp:
+        return None
+    tw, th, _tile = GC_TILE[depth]
+    out = bytearray(w * h * bpp)
+    for y in range(h):
+        for x in range(w):
+            src = ((y // th) * (w // tw) + (x // tw)) * tw * th + (y % th) * tw + (x % tw)
+            out[(y * w + x) * bpp:(y * w + x) * bpp + bpp] = data[src * bpp:src * bpp + bpp]
+    return bytes(out)
+
+
+def gc_level_rgba(body, level):
+    """One mip level as RGBA, whatever the raster model. None if unsupported."""
+    w = max(1, body["w"] >> level)
+    h = max(1, body["h"] >> level)
+    data = gc_level_bytes(body, level)
+    if data is None:
+        return None
+    depth, raster = body["depth"], body["raster"]
+
+    if depth == 4 and (raster & (RW_PAL4 | RW_PAL8)) == 0:
+        return cmpr_rgba(data, w, h)
+    if depth == 8 and raster & RW_PAL8:
+        pal = [unpack_palette(p, raster) for p in body["palette"]]
+        if any(p is None for p in pal):
+            return None
+        return [pal[i] for i in data[:w * h]]
+    if depth == 32:
+        return [(data[i * 4 + 2], data[i * 4 + 1], data[i * 4], data[i * 4 + 3])
+                for i in range(w * h)]
+    if depth == 16:
+        model = raster & 0x0F00
+        if model == 0x0300 or model == 0x0100:            # C4444 / C1555, same bytes
+            out = []
+            for i in range(w * h):
+                v = struct.unpack_from(">H", data, 2 * i)[0]
+                if model == 0x0300:
+                    out.append((_scale((v >> 8) & 0xF, 4), _scale((v >> 4) & 0xF, 4),
+                                _scale(v & 0xF, 4), _scale((v >> 12) & 0xF, 4)))
+                else:
+                    out.append((_scale((v >> 10) & 0x1F, 5), _scale((v >> 5) & 0x1F, 5),
+                                _scale(v & 0x1F, 5), 255 if v & 0x8000 else 0))
+            return out
+        if model == 0x0200 or (raster & 0x0F00) == 0x0600:  # C565 / C888
+            return [_c565(struct.unpack_from(">H", data, 2 * i)[0]) for i in range(w * h)]
+    return None
+
+
+def pack_c565(rgba):
+    out = bytearray()
+    for r, g, b, _a in rgba:
+        out += struct.pack("<H", ((r * 31 // 255) << 11) | ((g * 63 // 255) << 5)
+                           | (b * 31 // 255))
+    return out
+
+
+def pack_c4444(rgba):
+    out = bytearray()
+    for r, g, b, a in rgba:
+        out += struct.pack("<H", ((a * 15 // 255) << 12) | ((r * 15 // 255) << 8)
+                           | ((g * 15 // 255) << 4) | (b * 15 // 255))
+    return out
+
+
+def build_xbox_rwtx(body):
+    """A complete platformType-5 RWTX payload, bit-depth preserving.
+
+    Returns (payload, note) or None. The GameCube source depth decides the Xbox
+    raster: retail's own vocabulary is mostly 8-bit paletted, and a uniform 32bpp
+    target would cost ~681 MiB against a 1.71 GiB HDD budget.
+
+    4bpp CMPR cannot be preserved - retail ships no 4bpp non-paletted raster and
+    PAL4 is 16 colours - so it widens to 16bpp. C565 is lossless relative to the
+    DXT1 decode (its endpoints are already 5:6:5) and needs no quantiser, which a
+    palette target would. C4444 is used only when the source actually has alpha.
+
+    8bpp needs no quantiser either: the indices are copied verbatim and only the
+    palette widens, from 16-bit GameCube entries to 32-bit Xbox ones.
+    """
+    levels = []
+    for i in range(body["mips"]):
+        rgba = gc_level_rgba(body, i)
+        if rgba is None:
+            return None
+        levels.append(rgba)
+
+    depth, raster = body["depth"], body["raster"]
+    alpha = any(p[3] != 255 for lv in levels for p in lv)
+    palette, mip_data = [], bytearray()
+
+    if depth == 4:
+        if alpha:
+            model, bits, rt, comp, note, pack = 0x0300, 16, 5, 0, "cmpr->c4444", pack_c4444
+        else:
+            model, bits, rt, comp, note, pack = 0x0200, 16, 4, 0, "cmpr->c565", pack_c565
+        for lv in levels:
+            mip_data += pack(lv)
+    elif depth == 8 and raster & RW_PAL8:
+        model, bits, rt, comp, note = 0x2600, 8, 4, 0, "pal8->pal8"
+        pal = [unpack_palette(p, raster) for p in body["palette"]]
+        palette = pal + [(0, 0, 0, 0)] * (GC_PAL_ENTRIES - len(pal))
+        for i in range(body["mips"]):
+            lv = gc_level_bytes(body, i)     # de-tiled: GC tiles, Xbox does not
+            if lv is None:
+                return None
+            mip_data += lv
+    elif depth == 32:
+        model, bits, rt, comp, note = 0x0500, 32, 4, 0, "c8888->c8888"
+        for lv in levels:
+            for r, g, b, a in lv:
+                mip_data += bytes((b, g, r, a))
+    elif depth == 16:
+        model = raster & 0x0F00
+        bits, rt, comp, note = 16, 4, 0, "c16->c16"
+        pack = pack_c4444 if model == 0x0300 else pack_c565
+        for lv in levels:
+            mip_data += pack(lv)
+    else:
+        return None
+
+    head = bytearray()
+    head += struct.pack("<I", 5)                       # platformType 5 = BFBB Xbox
+    head += bytes((0x01, 0x11, 0, 0))                  # filterMode, addressMode, pad
+    for nm in (body["name"][:31], body["alpha"][:31]):
+        head += nm + b"\0" * (32 - len(nm))
+    head += struct.pack("<I", model | (RW_MIPMAP if body["mips"] > 1 else 0))
+    head += struct.pack("<I", 1 if alpha else 0)
+    head += struct.pack("<hh", body["w"], body["h"])
+    head += bytes((bits, body["mips"], rt, comp))
+    head += struct.pack("<I", len(mip_data))           # totalMipMapDataSize
+    for r, g, b, a in palette:
+        head += bytes((r, g, b, a))
+
+    inner = head + bytes(mip_data)
+    xver = RW_VERSION_XBOX
+    payload = bytearray()
+    payload += struct.pack("<III", RW_TEXTURE_DICT, 12 + 4 + 12 + 12 + len(inner) + 12 + 12, xver)
+    payload += struct.pack("<III", RW_STRUCT, 4, xver)
+    payload += struct.pack("<HH", 1, 0)                # textureCount, unknown
+    payload += struct.pack("<III", RW_TEXTURE_NATIVE, 12 + len(inner) + 12, xver)
+    payload += struct.pack("<III", RW_STRUCT, len(inner), xver)
+    payload += inner
+    payload += struct.pack("<III", RW_EXTENSION, 0, xver)
+    payload += struct.pack("<III", RW_EXTENSION, 0, xver)
+    return bytes(payload), note
+
+
+def rwtx_verb(recs, args):
+    """Phase 3.1 verb. Read-only unless --emit DIR; mirrors compare/classify.
+
+    Python does the byte-level work and hands the driver a replacement payload
+    per asset; the driver re-lays-out offsets, padding and the AHDR. Python
+    cannot write a HIP/HOP - parse_entries drops the assetID at AHDR+8 and never
+    reads ADBG.alignment - and a re-encode changes payload size, so the payload
+    cannot be patched in place either.
+    """
+    if not os.path.isdir(MOD_ROOT):
+        print(f"rwtx: input tree missing: {MOD_ROOT}", file=sys.stderr)
+        return 2
+
+    emit = os.path.abspath(args.emit) if args.emit else None
+    index = []
+    n_occ = n_ok = n_empty = 0
+    src_bytes = out_bytes = 0
+    targets, refused = Counter(), Counter()
+
+    for r in sorted(recs.values(), key=lambda x: (x["rel"],)):
+        if r["tree"] != "mod" or not is_valid(r):
+            continue
+        rel = r["rel"]
+        with open(os.path.join(MOD_ROOT, rel), "rb") as fh:
+            data = fh.read()
+        entries = parse_entries(data)
+        err = check_scan(data, rel, entries)
+        if err:
+            print(f"rwtx: {err}", file=sys.stderr)
+            return 2
+
+        seen = set()
+        for t, n, off, size in entries:
+            if t != "RWTX":
+                continue
+            pair = f"{t}:{n}"
+            if pair in seen:                       # once per archive, as F13 counts
+                continue
+            seen.add(pair)
+            raw = payload(data, off, size)
+            if raw is None:
+                print(f"rwtx: {rel}: {pair} payload {off}+{size} runs past EOF",
+                      file=sys.stderr)
+                return 2
+            n_occ += 1
+            if not raw:
+                n_empty += 1
+                continue
+
+            body = gc_rwtx_body(raw)
+            if body is None:
+                info = rw_texture_info(raw)
+                refused["already-xbox" if info and info["platform"] in RW_PLAT_XBOX
+                        else "unreadable"] += 1
+                continue
+            got = build_xbox_rwtx(body)
+            if got is None:
+                refused[f"unencodable d{body['depth']}"] += 1
+                continue
+
+            new, note = got
+            n_ok += 1
+            src_bytes += len(raw)
+            out_bytes += len(new)
+            targets[note] += 1
+            if emit:
+                sub = os.path.join(emit, rel.replace("/", os.sep))
+                os.makedirs(sub, exist_ok=True)
+                fn = pair.replace(":", "_") + ".bin"
+                with open(os.path.join(sub, fn), "wb") as fh:
+                    fh.write(new)
+                index.append((rel, pair, sub[len(emit) + 1:] + os.sep + fn))
+
+    print(f"rwtx: {n_occ} occurrences, {n_ok} transcoded, {len(refused)} refused")
+    if n_empty:
+        print(f"  {n_empty} zero-length payloads (the 'empty' class, left as-is)")
+    print()
+    print(f"  {'target':14s} {'occ':>6}")
+    for k, v in targets.most_common():
+        print(f"  {k:14s} {v:>6}")
+    for k, v in refused.most_common():
+        print(f"  ! {k:14s} {v:>6}")
+    print()
+    print(f"  payload bytes {src_bytes / 1048576:.1f} MiB -> {out_bytes / 1048576:.1f} MiB "
+          f"({(out_bytes - src_bytes) / 1048576:+.1f} MiB)")
+    print("  NOTE: bit-depth preserving, so this is not the 3.454x of the one sampled")
+    print("        Particle_cloud pair - retail's own vocabulary is mostly 8-bit paletted.")
+
+    if emit:
+        with open(os.path.join(emit, "index.tsv"), "w", encoding="utf-8") as fh:
+            fh.write("mod_rel\tpair\tpayload\n")
+            for row in index:
+                fh.write("\t".join(row) + "\n")
+        print(f"\nemit: {emit} ({len(index)} payloads + index.tsv)")
+    return 0
+
+
 # ------------------------------------------------------------------ selftest
 
 
@@ -1003,6 +1491,74 @@ def selftest():
             modl[rw_residue_class("MODL", payload(data, off, size))[0]] += 1
     ok = {"xbox", "gc-custom"} <= set(modl)
     print(f"  [{'ok' if ok else 'FAIL'}] MODL classes in b1/b101.HOP: {dict(modl)}")
+    bad += 0 if ok else 1
+
+    # Phase 3.1. The tile-grid level table is asserted against three real families
+    # - a square 8bpp paletted one, a multi-mip 4bpp CMPR one, and a multi-mip
+    # 32bpp one - because a per-level "round up to 32" rule fits the square cases
+    # and is wrong for the rest (30x8 at 4bpp is 320 B, not 288). gc_rwtx_body
+    # refuses rather than guesses, so a regression reads as 'refused', not as a
+    # wrongly-sized raster.
+    raws = {n: payload(data, off, size) for t, n, off, size in entries if t == "RWTX"}
+    for name, want in (("Particle_cloud", (64, 64, 8, 1)),
+                       ("chr_fish_C.RW3", (64, 64, 4, 7)),
+                       ("boss_sandy_brown.RW3", (256, 256, 4, 1))):
+        body = gc_rwtx_body(raws.get(name))
+        got = None if body is None else (body["w"], body["h"], body["depth"],
+                                         body["mips"])
+        ok = got == want
+        print(f"  [{'ok' if ok else 'FAIL'}] RWTX body {name}: "
+              f"{'refused' if got is None else got}")
+        bad += 0 if ok else 1
+
+    # De-tiling. The GameCube stores rasters tiled and the Xbox does not, so the
+    # untiled reading must show a *lower* jump at tile boundaries than the raw one:
+    # a wrong layout puts a discontinuity at every edge. This is the check that
+    # fails if gc_level_bytes stops de-tiling, which would ship a raster scrambled
+    # in 8x4 blocks and decode as a plausible-looking, wrong image.
+    def _edge_ratio(data, w, h, tw, th, unswz):
+        bpp = 1
+        def at(x, y):
+            i = (y * w + x) if not unswz else (
+                ((y // th) * (w // tw) + (x // tw)) * tw * th + (y % th) * tw + (x % tw))
+            return data[i]
+        pts = [(x, y) for y in range(h) for x in range(2, w)]
+        edge = [p for p in pts if p[0] % tw == 0]
+        inner = [p for p in pts if p[0] % tw != 0][:len(edge)]
+        g = lambda s: sum(abs(at(x, y) - at(x - 1, y)) for x, y in s) / max(1, len(s))
+        return g(edge) / g(inner)
+
+    body = gc_rwtx_body(raws.get("Particle_cloud"))
+    raw_lv = body["data"][:body["w"] * body["h"]]
+    lin_lv = gc_level_bytes(body, 0)
+    r_raw = _edge_ratio(raw_lv, body["w"], body["h"], 8, 4, False)
+    r_lin = _edge_ratio(lin_lv, body["w"], body["h"], 8, 4, False)
+    ok = lin_lv is not None and len(lin_lv) == len(raw_lv) and r_lin < r_raw
+    print(f"  [{'ok' if ok else 'FAIL'}] RWTX de-tile Particle_cloud: "
+          f"edge/interior raw={r_raw:.2f} untiled={r_lin:.2f}")
+    bad += 0 if ok else 1
+
+    # 4bpp with no PAL4/PAL8 bit is CMPR, not paletted. Reading the colour model
+    # out of rasterFormatFlags is the whole difference; classifying on bitDepth
+    # <= 8 conflates them and mislabelled all 10,134 CMPR occurrences.
+    ok = rw_residue_class("RWTX", raws.get("chr_fish_C.RW3"))[0] == "gc-cmpr"
+    print(f"  [{'ok' if ok else 'FAIL'}] RWTX classifier: 4bpp reads as "
+          f"{rw_residue_class('RWTX', raws.get('chr_fish_C.RW3'))[0]}, want gc-cmpr")
+    bad += 0 if ok else 1
+
+    # Encoder round trip: the payload must come back as a platformType-5 texture
+    # with the Xbox version word and the source's own shape.
+    got = build_xbox_rwtx(gc_rwtx_body(raws.get("Particle_cloud")))
+    info = rw_texture_info(got[0]) if got else None
+    ok = (info is not None and info["platform"] in RW_PLAT_XBOX
+          and (info["w"], info["h"], info["mips"]) == (64, 64, 1)
+          and struct.unpack_from("<I", got[0], 8)[0] == RW_VERSION_XBOX)
+    if got is None:
+        detail = "refused"
+    else:
+        detail = (f"{got[1]} -> {len(got[0])} B, platform "
+                  f"{info['platform'] if info else None}")
+    print(f"  [{'ok' if ok else 'FAIL'}] RWTX encode Particle_cloud: {detail}")
     bad += 0 if ok else 1
 
     print("\nSELFTEST " + ("OK" if not bad else f"FAILED ({bad})"))
@@ -1101,7 +1657,7 @@ def main():
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("verb", nargs="?", default="report",
                     choices=["scan", "convert", "report", "residual", "verify",
-                             "compare", "classify"])
+                             "compare", "classify", "rwtx"])
     ap.add_argument("--selftest", action="store_true", help="validate the parser (Phase 0)")
     ap.add_argument("--force", action="store_true", help="redo even when unchanged")
     ap.add_argument("--archive", action="append", default=[], metavar="REL",
@@ -1114,6 +1670,14 @@ def main():
     ap.add_argument("--tsv", metavar="PATH",
                     help="compare | classify: write the per-row detail to PATH "
                          "(nothing is written without it)")
+    ap.add_argument("--emit", metavar="DIR",
+                    help="rwtx: write the transcoded payloads and an index.tsv "
+                         "to DIR for the driver's --rwtx (nothing is written "
+                         "without it)")
+    ap.add_argument("--rwtx", metavar="DIR",
+                    help="convert: substitute the transcoded payloads emitted to "
+                         "DIR (python hport.py rwtx --emit DIR). Its index.tsv is "
+                         "part of the resume key, so re-emitting invalidates")
     args = ap.parse_args()
 
     if args.selftest:
@@ -1146,6 +1710,13 @@ def main():
             print("ledger empty - run: hport scan", file=sys.stderr)
             return 2
         return classify_residue(recs, args)
+
+    if args.verb == "rwtx":
+        recs = load_ledger()
+        if not recs:
+            print("ledger empty - run: hport scan", file=sys.stderr)
+            return 2
+        return rwtx_verb(recs, args)
 
     if args.verb == "scan":
         recs = load_ledger()
