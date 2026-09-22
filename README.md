@@ -61,9 +61,11 @@ them up separately — git is not a substitute for a backup here.
 - **Absolute paths are hardcoded** at the top of `hport.py` (`GAME_ROOT`,
   `MOD_ROOT`, `WORKDIR`, `LEDGER`). A clone on another machine will not run until
   those constants are edited.
-- Consequently `--selftest` **fails on a bare clone** — not because a versioned
-  file is missing, but because the retail tree it reads fixtures from is not in
-  the repo. That failure is expected and correct.
+- Consequently `--selftest` only passes where the retail tree actually sits at the
+  hardcoded `GAME_ROOT`: all five of its fixtures are read from there, not from
+  the repo. On this machine it therefore passes from a fresh clone; on a machine
+  without that tree it raises `FileNotFoundError` before testing anything. That is
+  expected — fixtures are inputs, and inputs are deliberately not versioned.
 
 ## Open risks
 
