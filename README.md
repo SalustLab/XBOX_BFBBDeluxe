@@ -103,8 +103,32 @@ DFF built which JSP**: zero of 184 distinct JSP names match a MODL name in eithe
 carries surface *material* names rather than a model reference, so matching those gives 1–4%
 overlap — common names colliding, not a link (`FORMAT.md` F25–F27).
 
-Next: identify the JSP source DFFs (nothing in either tree does), then the sound families
-(`SND `/`SNDS`/`SNDI`, 5,863 occurrences, no code path yet). Full spec in `PLAN.md`.
+**3.4 — the last two families, measured. The JSP premise was refuted; the sound family split in
+two.** Two new read-only verbs, `hport sound` and `hport jsp`, plus the classifier branches that
+end the `n/a` bucket — 6,194 occurrences previously counted and nothing else now carry classes,
+with `classify`'s `TOTAL` unchanged at 33,614.
+
+- **The JSP identification step does not exist.** The largest MODL in the whole mod tree has 7
+  geometries and every JSP clump has 14–692, so no level-scale DFF exists and `jspgen` was never
+  reachable for these assets — the tool was a dead end independently of the naming problem. What
+  is true instead: **the mod's level JSPs are retail's own level geometry, split.** Concatenating
+  the mod's clump JSPs by name-stem reproduces retail's per-geometry vertex-count list **element
+  for element** — 52 of 52 comparable stems, 13,418 geometries, no mismatches. The one deviation
+  is `hb/hb00.HOP::prolog_BSP`, which retail ships and the mod does not.
+- **`SND `/`SNDS` is a codec project, not a residue item.** `AssetSound` never parses its payload
+  (`Serialize` is `writer.Write(Data)`), so the bytes pass through verbatim — and no GC→Xbox audio
+  transcoder exists in Industrial Park; the only path converts from an *external* file via ffmpeg
+  / VGAudio / `XboxADPCM.exe` / FBank, none of them vendored. **No substitution is available
+  either**: zero of 5,597 sound occurrences are byte-identical to retail.
+- **`SNDI` is small and already wrong in `out/`.** 139 occurrences, **one** distinct pair. The
+  driver reads the GameCube table with a hardcoded big-endian reader and rewrites it with the
+  little-endian writer, producing a shape no platform reads; every one of the **23,106** differing
+  bytes is attributed to a field (14,740 + 7,844 in the `Sound` ids, 522 in the three header
+  counts). Recorded, not repaired — the fix is decided after the field mapping.
+
+`FORMAT.md` F28–F32 carry the measurements and the commands that produce them; `NEXT_PHASE.md`
+§3.6 records the refutations. What remains open is the sound transcode (a codec project) and the
+SNDI repair. Full spec in `PLAN.md`.
 
 ## Layout
 
@@ -115,7 +139,7 @@ Four artifacts, in layers. Each layer has exactly one job.
 | `FORMAT.md` | L0 | Byte-level truth about the `HIP`/`HOP` format. Every fact carries how it was measured. |
 | `ledger.jsonl` | L1/L2 | The only durable state store — 373 records, one JSON object per line. Nothing else holds state. |
 | `PLAN.md` | spec | The executable plan: context, measured facts, phases 0–5, risks. |
-| `hport.py` | driver | The tool. `scan`, `report`, `residual`, `--selftest` (Phase 0), `convert` (Phase 1), `verify`, and the two read-only Phase 3 verbs `compare` and `classify`. |
+| `hport.py` | driver | The tool. `scan`, `report`, `residual`, `--selftest` (Phase 0), `convert` (Phase 1), `verify`, and the read-only Phase 3 verbs `compare`, `classify`, `sound` and `jsp`. |
 
 `package` is named in the verb list but not yet implemented — that is Phase 5. `verify` was
 Phase 4's verb and is implemented early, because the Phase 2 sweep is unverifiable without

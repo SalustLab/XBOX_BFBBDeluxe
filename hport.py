@@ -6,12 +6,13 @@ Full system: PLAN.md.  Format facts and how they were measured: FORMAT.md.
 Durable state: ledger.jsonl (L1/L2). No other file stores state; convert-log.jsonl
 is a derived cache - losing it costs time, not truth.
 
-Verbs: scan | convert | residual | verify | compare | classify | rwtx | package | report
+Verbs: scan | convert | residual | verify | compare | classify | rwtx | sound
+       | jsp | package | report
 Implemented: scan | report | residual | convert | verify | compare | classify
-             | rwtx | --selftest
-Phases: 0 = scan/report/selftest, 1 = convert, 3 = compare + classify (both
-        measure-only) and rwtx (measure-only unless --emit), 4 = verify (done
-        early - the Phase 2 sweep is unverifiable without it), 5 = package
+             | rwtx | sound | jsp | --selftest
+Phases: 0 = scan/report/selftest, 1 = convert, 3 = compare + classify + sound +
+        jsp (all measure-only) and rwtx (measure-only unless --emit), 4 = verify
+        (done early - the Phase 2 sweep is unverifiable without it), 5 = package
 """
 import argparse
 import array
@@ -134,6 +135,47 @@ RW_COLOR_MODEL = 0x0F00
 RW_PAL8 = 0x2000
 RW_PAL4 = 0x4000
 RW_MIPMAP = 0x8000
+
+# The sound family is not RenderWare, so it gets its own block. SNDI is a flat
+# table of fixed-size entries in two unrelated dialects - measured 2026-09-22 in
+# both trees: GameCube is 16 + 100*entries big-endian (b1/b101.HOP is 9016 =
+# 16+100*90) and Xbox is 12 + 44*entries little-endian (retail boot.HIP is 408 =
+# 12+44*9). The field lists are the vendor's (AssetSNDI_GCN_V1.cs:39-62 reads 96
+# bytes then the Sound id; AssetSNDI_XBOX.cs:39-55 reads 44) - the dialects share
+# no field order and no entry size, so no offset is portable between them.
+SNDI_GC_HEAD = 16
+SNDI_GC_ENTRY = 100
+SNDI_XBOX_HEAD = 12
+SNDI_XBOX_ENTRY = 44
+
+# The GC entry as the vendor reads it, in read order - (offset, width, name) per
+# AssetSNDI_GCN_V1.Read(). Used to attribute a differing byte to the field it
+# landed in, which is how the driver's SNDI rewrite is explained rather than
+# guessed at (NEXT_PHASE.md 3.1 left that open).
+SNDI_GC_FIELDS = (
+    (0, 4, "num_samples"), (4, 4, "num_adpcm_nibbles"), (8, 4, "sample_rate"),
+    (12, 2, "Loop"), (14, 2, "format"),
+    (16, 4, "loop_start_offset"), (20, 4, "loop_end_offset"),
+    (24, 4, "initial_offset_value"), (28, 32, "coefs[16]"),
+    (60, 2, "gain_factor"), (62, 2, "pred_scale"), (64, 2, "yn1"), (66, 2, "yn2"),
+    (68, 2, "loop_pred_scale"), (70, 2, "loop_yn1"), (72, 2, "loop_yn2"),
+    (74, 22, "pad[22]"), (96, 4, "Sound"),
+)
+# The table header's four u32s: nSND, a slot the vendor's writer fills with the
+# constant 0xCDCDCDCD, nSNDS, nCIN (BFBB only).
+SNDI_GC_HEAD_FIELDS = ((0, "nSND"), (4, "discarded"), (8, "nSNDS"), (12, "nCIN"))
+SNDI_GC_SENTINEL = 0xCDCDCDCD
+
+# A JSP payload is one of two things: a whole level's display geometry as a Clump
+# (0x10), or a collision mesh under [0xbeef01, 0xbeef02]. 0xbeef03 is mod-only
+# (125 mod occurrences, 0 in retail). GeometryList holds the Geometry children.
+RW_GEOMETRY_LIST = 0x1A
+RW_WORLD = 0x0B
+RW_PLATFORM_050E = 0x50E      # per-geometry descriptor; vertex count at +8
+RW_PLATFORM_0510 = 0x510
+JSP_TAG = 0xBEEF01
+JSP_TAG2 = 0xBEEF02
+JSP_TAG3 = 0xBEEF03
 
 
 def payload(data, off, size):
@@ -917,6 +959,106 @@ def rw_texture_info(buf):
             "compression": comp, "raster": raster}
 
 
+def pad32(n):
+    """Round up to the 32-byte grid a GameCube sound payload sits on.
+
+    Measured 2026-09-22: payload sizes are multiples of 32 while the declared
+    num_adpcm_nibbles/2 generally is not, and ceil32 reproduces the size exactly
+    (b1/b101.HOP: 2949->2976, 5459->5472, 5767->5792, 5851->5856, 6320->6336,
+    7802->7808, and 5024->5024 already on the grid). Same 32-byte family as the
+    RWTX mip tiles (F21), different rule.
+    """
+    return ((n + 31) // 32) * 32
+
+
+def sndi_layout(buf):
+    """(layout, nSND, nSNDS, nCIN, rows) for an SNDI table, or None.
+
+    The two dialects cannot be confused: no integer n satisfies
+    16 + 100n == 12 + 44n, so this is a partition rather than a first-match-wins
+    guess. That is worth saying because this repo's recurring defect is a
+    classifier that short-circuits - here there is no ordering to get wrong, and
+    --selftest asserts the disjointness rather than trusting the reasoning.
+
+    `rows` are the raw entry slices in table order: nSND of them, then nSNDS, then
+    nCIN, which is the order the vendor reads (AssetSNDI_GCN_V1.cs:128-131).
+    """
+    if len(buf) < SNDI_XBOX_HEAD:
+        return None
+    for layout, head, size in (("gc-table", SNDI_GC_HEAD, SNDI_GC_ENTRY),
+                               ("xbox-table", SNDI_XBOX_HEAD, SNDI_XBOX_ENTRY)):
+        n = len(buf) - head
+        if n < 0 or n % size:
+            continue
+        n //= size
+        if layout == "gc-table":
+            ns, _d, nss, ncin = struct.unpack_from(">IIII", buf, 0)
+        else:
+            ns, nss, ncin = struct.unpack_from("<iii", buf, 0)
+        if min(ns, nss, ncin) < 0 or ns + nss + ncin != n:
+            continue
+        rows = [buf[head + size * i:head + size * (i + 1)] for i in range(n)]
+        return layout, ns, nss, ncin, rows
+    return None
+
+
+def sndi_gc_bytes(row):
+    """Payload byte length the GC entry declares: ceil(num_adpcm_nibbles / 2)."""
+    return (struct.unpack_from(">I", row, 4)[0] + 1) // 2
+
+
+def jsp_stem(name):
+    """`hb01_hub_all_ext1` -> `hb01_hub_all_ext`.
+
+    The digit suffix is the whole link: the mod ships a level's geometry as
+    <level>0..N and retail ships it as <level>0, so the stem is what groups them.
+    A name with no digit keeps its own name, so it groups with itself.
+    """
+    return name.rstrip("0123456789") or name
+
+
+def jsp_shape(buf):
+    """(class, detail, geom_vertex_counts) for a JSP payload.
+
+    Two different assets share the `JSP ` code, and the top-level section says
+    which (measured 2026-09-22 over both trees):
+
+        Clump 0x10            a whole level's display geometry
+        [0xbeef01, 0xbeef02]  a collision mesh - COLL under 0xbeef01, the JSP
+                              marker under 0xbeef02; 0xbeef03 is a third section
+                              only the mod has (125 mod occurrences, 0 retail)
+        World 0x0b            the `BSP ` family, which is not in UNCONVERTIBLE -
+                              it reaches this function only from the `jsp` verb
+
+    The per-geometry vertex count is the u32 at +8 of the 0x050e descriptor, and
+    it is comparable across platforms: hb01_hub_all_ext0's first geometry is 23
+    vertices in both trees. Retail's descriptor is 112 bytes where the mod's is
+    20, but the count sits at the same offset in both and the extra bytes are not
+    a count.
+    """
+    if not buf or len(buf) < 12:
+        return "empty", "", []
+    secs = rw_sections(buf)
+    roots = [t for d, t, _l, _o, _p in secs if d == 0]
+    if not roots:
+        return "unparsed", "", []
+    if roots[0] == RW_CLUMP:
+        geoms = [o for _d, t, _l, o, _p in secs if t == RW_GEOMETRY]
+        verts = [struct.unpack_from("<I", buf, o + 12 + 8)[0]
+                 for _d, t, _l, o, _p in secs
+                 if t == RW_PLATFORM_050E and o + 24 <= len(buf)]
+        native = any(t == RW_PLATFORM_0510 for _d, t, _l, _o, _p in secs)
+        return (("jsp-clump-native" if native else "jsp-clump"),
+                f"{len(geoms)} geoms {sum(verts)} verts", verts)
+    if roots[0] == JSP_TAG:
+        third = any(t == JSP_TAG3 for _d, t, _l, _o, _p in secs)
+        return (("jsp-collision-3sec" if third else "jsp-collision"),
+                f"{len(secs)} sections", [])
+    if roots[0] == RW_WORLD:
+        return "jsp-world", f"{len(secs)} sections", []
+    return "jsp-other", f"root=0x{roots[0]:x}", []
+
+
 def rw_residue_class(typ, buf):
     """(class, detail) for one unconvertible payload, read from its own bytes.
 
@@ -944,6 +1086,10 @@ def rw_residue_class(typ, buf):
     across its 6,727 payloads, and both appear on both sides of the identical /
     differs divide. 11,012 of this mod's pairs are byte-identical to their retail
     twin precisely because the word tracks nothing.
+    SNDI  gc-table / xbox-table by the measured 16+100n / 12+44n layouts
+    SND   zero       every byte is 0 (a silent placeholder, e.g. patFootstepDummy)
+          headerless no header of its own; the SNDI entry is its only description
+    JSP   see jsp_shape - a Clump and a collision mesh share the code
     """
     if not buf:
         # Not a parse failure: compare() classes these as 'zero' too. The writer's
@@ -980,6 +1126,26 @@ def rw_residue_class(typ, buf):
         if ver == RW_VERSION_XBOX:
             return "xbox", f"0x{ver:08x}"
         return "gc-custom", f"0x{ver:08x}"
+    if typ == "SNDI":
+        parsed = sndi_layout(buf)
+        if parsed is None:
+            return "unparsed", ""
+        layout, ns, nss, ncin, _rows = parsed
+        return layout, f"{ns}+{nss}+{ncin} entries"
+    if typ in ("SND ", "SNDS"):
+        # The payload carries no header of its own. b1/b101.HOP::B101_Score_buzz_loop
+        # starts straight into data (39 11 01 00 17 1e 04 70 ...) and no u32 at 0/4/8
+        # reads as a sample count, a nibble count or a sample rate in either
+        # endianness - so it is not self-describing, and what it IS can only be read
+        # through its SNDI entry. That relation is measured by the `sound` verb,
+        # which has the table in scope; here the only honest statement is that the
+        # bytes are data with no structure this parser can name.
+        if not any(buf):
+            return "zero", f"{len(buf)}B"
+        return "headerless", f"{len(buf)}B"
+    if typ in ("JSP ", "JSPI"):
+        cls, det, _verts = jsp_shape(buf)
+        return cls, det
     return "n/a", ""
 
 
@@ -1064,6 +1230,282 @@ def classify_residue(recs, args):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as fh:
             fh.write("mod_rel\tpair\ttype\tclass\tsize\tdetail\n")
+            for row in detail:
+                fh.write(row + "\n")
+        print(f"\ntsv: {path} ({len(detail)} rows)")
+    return 0
+
+
+def _sndi_field_at(off, ns):
+    """Name the GC SNDI field a byte offset lands in, for the driver diff.
+
+    Header first (four u32), then the 100-byte entries - entry k is SND-kind while
+    k < nSND and SNDS-kind after, which is the vendor's read order. Offsets past
+    the last entry are named rather than dropped, so a length change cannot hide.
+    """
+    if off < SNDI_GC_HEAD:
+        for start, name in SNDI_GC_HEAD_FIELDS:
+            if start <= off < start + 4:
+                return f"header:{name}"
+        return "header:?"
+    k, within = divmod(off - SNDI_GC_HEAD, SNDI_GC_ENTRY)
+    kind = "SND" if k < ns else "SNDS"
+    for start, width, name in SNDI_GC_FIELDS:
+        if start <= within < start + width:
+            return f"{kind}[{name}]"
+    return f"{kind}[?]"
+
+
+def sound_verb(recs, args):
+    """Phase 3 verb, read-only: what the sound family is, and what the driver did to it.
+
+    Three measurements, in the order that decides anything:
+
+    1. The layout census, both trees. gc-table vs xbox-table is a partition
+       (no integer n satisfies 16+100n == 12+44n), so this cannot be a near-miss.
+    2. Whether the SNDI entry really describes its payload. A SND/SNDS payload is
+       headerless, so its length is knowable only through the table: the test is
+       whether ceil32(ceil(num_adpcm_nibbles/2)) reproduces the archive's payload
+       sizes as a multiset, per kind. Exceptions are listed, never averaged away.
+    3. What the driver rewrote, attributed to field. NEXT_PHASE.md 3.1 recorded
+       "16-bit values that wrap" and "Nothing here is endianness" from a sample;
+       attributing every differing byte to the field it landed in either supports
+       that or replaces it.
+    """
+    if not os.path.isdir(MOD_ROOT):
+        print(f"sound: input tree missing: {MOD_ROOT}", file=sys.stderr)
+        return 2
+    roots = {"mod": MOD_ROOT, "base": GAME_ROOT, "out": OUTDIR}
+
+    def read(tree, rel):
+        p = os.path.join(roots[tree], rel)
+        if not os.path.exists(p):
+            return None
+        with open(p, "rb") as fh:
+            return fh.read()
+
+    def sndi_of(data):
+        for t, _n, off, size in parse_entries(data):
+            if t == "SNDI":
+                return payload(data, off, size)
+        return None
+
+    todo = sorted((r for r in recs.values() if r["tree"] == "mod" and is_valid(r)),
+                  key=lambda r: r["rel"])
+    census = defaultdict(Counter)
+    rel_hits = defaultdict(Counter)
+    exceptions = []
+    cin = [0, 0]        # entries, archives
+    fields = Counter()
+    detail = []
+    n_mod = n_out = n_base = 0
+    bytes_diff = bytes_seen = 0
+
+    for rec in todo:
+        rel = rec["rel"]
+        data = read("mod", rel)
+        if data is None:
+            continue
+        entries = parse_entries(data)
+        raw = sndi_of(data)
+        if raw is None:
+            continue
+        n_mod += 1
+        parsed = sndi_layout(raw)
+        if parsed is None:
+            census["mod"]["unparsed"] += 1
+            continue
+        layout, ns, nss, ncin, rows = parsed
+        census["mod"][layout] += 1
+        if layout != "gc-table":
+            continue
+
+        # CIN entries are their own kind and have no payload of their own: b1/b103.HOP
+        # declares 26 entries (19 SND + 3 SNDS + 4 CIN) against 22 payloads, so
+        # folding them in with SNDS invents four payloads that do not exist. They are
+        # counted and reported, never compared.
+        for kind, sub in (("SND ", rows[:ns]), ("SNDS", rows[ns:ns + nss]),
+                          ("CIN ", rows[ns + nss:])):
+            if not sub:
+                continue
+            if kind == "CIN ":
+                cin[0] += len(sub)
+                cin[1] += 1
+                continue
+            declared = Counter(pad32(sndi_gc_bytes(r)) for r in sub)
+            actual = Counter(s for t, _n, _o, s in entries if t == kind)
+            h = rel_hits[kind]
+            h["matched"] += sum((declared & actual).values())
+            h["elems"] += max(sum(declared.values()), sum(actual.values()))
+            if declared == actual:
+                h["exact"] += 1
+            else:
+                h["differs"] += 1
+                only_d = sorted((declared - actual).elements())
+                only_a = sorted((actual - declared).elements())
+                h["unmatched"] += len(only_d) + len(only_a)
+                if len(exceptions) < 10 and kind == "SND ":
+                    exceptions.append((rel, kind, len(only_d), len(only_a),
+                                       only_d[:3], only_a[:3]))
+
+        for i, r in enumerate(rows):
+            if not args.tsv:
+                continue
+            samp, nib, rate = struct.unpack_from(">III", r, 0)
+            loop, fmt = struct.unpack_from(">HH", r, 12)
+            sid = struct.unpack_from(">I", r, 96)[0]
+            kind = "SND " if i < ns else ("SNDS" if i < ns + nss else "CIN ")
+            detail.append(f"{rel}\t{layout}\t{i}\t{kind}\t{samp}\t{nib}\t"
+                          f"{sndi_gc_bytes(r)}\t{pad32(sndi_gc_bytes(r))}\t"
+                          f"{rate}\t{loop}\t{fmt}\t0x{sid:08x}")
+
+        out = read("out", rel)
+        o_raw = sndi_of(out) if out else None
+        if o_raw is not None:
+            n_out += 1
+            if len(o_raw) == len(raw):
+                bytes_seen += len(raw)
+                for i in range(len(raw)):
+                    if raw[i] != o_raw[i]:
+                        bytes_diff += 1
+                        fields[_sndi_field_at(i, ns)] += 1
+
+    for r in recs.values():
+        if r["tree"] != "base" or not is_valid(r):
+            continue
+        data = read("base", r["rel"])
+        raw = sndi_of(data) if data else None
+        if raw is None:
+            continue
+        n_base += 1
+        parsed = sndi_layout(raw)
+        census["base"][parsed[0] if parsed else "unparsed"] += 1
+
+    print(f"sound: {n_mod} mod archives carry an SNDI, {n_base} retail, {n_out} read back from out/")
+    print()
+    print("SNDI layout")
+    for tree in ("mod", "base"):
+        for k, v in sorted(census[tree].items(), key=lambda x: (-x[1], x[0])):
+            print(f"   {tree:5s} {k:12s} {v:>4} archives")
+    print()
+    print("payload length: ceil32(ceil(num_adpcm_nibbles/2)) vs the archive's own payload sizes")
+    for kind in ("SND ", "SNDS"):
+        h = rel_hits[kind]
+        tot = h["exact"] + h["differs"]
+        pct = 100.0 * h["matched"] / h["elems"] if h["elems"] else 0.0
+        print(f"   {kind:5s} exact {h['exact']:>4}/{tot:<4} archives; "
+              f"{h['matched']}/{h['elems']} elements match ({pct:.2f}%), "
+              f"{h['unmatched']} do not")
+    if cin[0]:
+        print(f"   CIN   {cin[0]:>4} entries in {cin[1]} archives - a table row with "
+              f"no payload of its own, counted not compared")
+    for rel, kind, nd, na, only_d, only_a in exceptions[:4]:
+        print(f"     ! {rel} {kind}: {nd} declared-only {only_d} / "
+              f"{na} payload-only {only_a}")
+    print()
+    print("driver rewrite of the SNDI table (GC reader -> writer, attributed by field)")
+    if bytes_seen:
+        print(f"   {bytes_diff} differing bytes over {bytes_seen} compared "
+              f"({100.0 * bytes_diff / bytes_seen:.3f}%)")
+        for name, c in fields.most_common(8):
+            print(f"     {name:26s} {c:>6} bytes")
+    else:
+        print("   no comparable out/ payload found")
+
+    if args.tsv:
+        path = os.path.abspath(args.tsv)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("mod_rel\tlayout\tindex\tkind\tnum_samples\tnum_adpcm_nibbles\t"
+                     "declared_bytes\tpadded\tsample_rate\tloop\tformat\tsound_id\n")
+            for row in detail:
+                fh.write(row + "\n")
+        print(f"\ntsv: {path} ({len(detail)} rows)")
+    return 0
+
+
+def jsp_verb(recs, args):
+    """Phase 3 verb, read-only: is the mod's level geometry retail's, re-split?
+
+    The mod ships a level's display geometry as several clump JSPs named
+    <level><digit>; retail ships one clump JSP per level, named <level>0. Grouping
+    the mod's clumps by stem and concatenating their per-geometry vertex counts is
+    compared here against the retail clump's list, element for element.
+
+    That is a much stronger test than an equal total, and it is the one that
+    decides 110 residue occurrences: if the lists agree, the retail Xbox JSP is the
+    Xbox encoding of the same geometry, so substituting it supplies the encoding
+    rather than overwriting the mod's content with retail's. If they do not agree,
+    the routes are codec work or a substitution of changed content, and this verb's
+    job is to say which - not to convert.
+    """
+    if not os.path.isdir(GAME_ROOT):
+        print(f"jsp: input tree missing: {GAME_ROOT}", file=sys.stderr)
+        return 2
+
+    def clumps(root, rel):
+        """{name: [per-geometry vertex counts]} for the clump JSPs of one archive."""
+        p = os.path.join(root, rel)
+        if not os.path.exists(p):
+            return {}
+        with open(p, "rb") as fh:
+            data = fh.read()
+        out = {}
+        for t, n, off, size in parse_entries(data):
+            if t != "JSP ":
+                continue
+            raw = payload(data, off, size)
+            cls, _det, verts = jsp_shape(raw) if raw else ("empty", "", [])
+            if cls in ("jsp-clump", "jsp-clump-native"):
+                out.setdefault(n, []).extend(verts)
+        return out
+
+    todo = sorted((r for r in recs.values() if r["tree"] == "mod" and is_valid(r)),
+                  key=lambda r: r["rel"])
+    verdicts = Counter()
+    detail = []
+    odd = []
+    for rec in todo:
+        rel = rec["rel"]
+        mod = clumps(MOD_ROOT, rel)
+        if not mod:
+            continue
+        base = clumps(GAME_ROOT, rel)
+        groups = defaultdict(list)
+        for name, verts in mod.items():
+            groups[jsp_stem(name)].extend(verts)
+        for name, bverts in sorted(base.items()):
+            mv = groups.get(jsp_stem(name))
+            if mv is None:
+                verdicts["no-mod-group"] += 1
+                continue
+            if mv == bverts:
+                verdicts["exact"] += 1
+            elif mv[:len(bverts)] == bverts:
+                verdicts["prefix"] += 1
+            elif mv[:len(bverts)] == bverts[:len(mv)]:
+                verdicts["shorter"] += 1
+            else:
+                verdicts["differs"] += 1
+                if len(odd) < 6:
+                    odd.append((rel, name, bverts[:5], mv[:5]))
+            detail.append(f"{rel}\t{jsp_stem(name)}\t{name}\t{len(bverts)}\t{sum(bverts)}\t"
+                          f"{len(mv)}\t{sum(mv)}\t"
+                          f"{'exact' if mv == bverts else 'differs'}")
+
+    print(f"jsp: clump JSPs compared mod-group vs retail, over {len(detail)} level stems")
+    for k in ("exact", "prefix", "shorter", "differs", "no-mod-group"):
+        if verdicts[k]:
+            print(f"   {k:14s} {verdicts[k]:>4}")
+    for rel, name, bv, mv in odd:
+        print(f"     ! {rel} {name}: retail {bv} vs mod {mv}")
+
+    if args.tsv:
+        path = os.path.abspath(args.tsv)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("mod_rel\tstem\tretail_name\tretail_geoms\tretail_verts\t"
+                     "mod_geoms\tmod_verts\tverdict\n")
             for row in detail:
                 fh.write(row + "\n")
         print(f"\ntsv: {path} ({len(detail)} rows)")
@@ -1651,6 +2093,59 @@ def selftest():
           f"{len(era_cases) - len(wrong)}/{len(era_cases)} records classified")
     bad += 0 if not wrong else 1
 
+    # Phase 3.2's branches. The defect this repo keeps repeating (F23, F24) is a
+    # classifier that tests the general case first and returns, so what is asserted
+    # for a new branch is the ORDERING property, not just the label. For SNDI there
+    # is no ordering to get wrong - no integer n satisfies 16+100n == 12+44n - so
+    # what is asserted is that disjointness itself, plus a real fixture label.
+    raw = next((payload(data, off, size) for t, _n, off, size in entries if t == "SNDI"), None)
+    got = sndi_layout(raw) if raw else None
+    ok = (got is not None and got[0] == "gc-table"
+          and got[1] + got[2] + got[3] == len(got[4])
+          and all(16 + 100 * n != 12 + 44 * n for n in range(4096)))
+    print(f"  [{'ok' if ok else 'FAIL'}] SNDI layout: "
+          f"{got[0] + ' ' + str(len(got[4])) + ' entries' if got else 'unparsed'}"
+          f", want gc-table; dialects disjoint")
+    bad += 0 if ok else 1
+
+    snd = [payload(data, off, size) for t, _n, off, size in entries if t == "SND "]
+    cls = rw_residue_class("SND ", snd[0])[0] if snd else "none"
+    ok = cls in ("headerless", "zero")
+    print(f"  [{'ok' if ok else 'FAIL'}] SND classifier: first payload reads as "
+          f"{cls}, want headerless or zero")
+    bad += 0 if ok else 1
+
+    # The split-link, asserted against the retail twin rather than argued: the mod's
+    # clump JSPs of one level, concatenated by stem, reproduce retail's per-geometry
+    # vertex counts element for element. If the mod ever stops being a re-split of
+    # retail's geometry, this fails here rather than quietly moving a residue count.
+    def _clump_verts(path):
+        if not os.path.exists(path):
+            return {}
+        with open(path, "rb") as fh:
+            d = fh.read()
+        out = {}
+        for t, n, off, size in parse_entries(d):
+            if t != "JSP ":
+                continue
+            cls2, _det, v = jsp_shape(payload(d, off, size))
+            if cls2.startswith("jsp-clump"):
+                out.setdefault(n, []).extend(v)
+        return out
+
+    modc = _clump_verts(os.path.join(MOD_ROOT, "hb", "hb01.HOP"))
+    basec = _clump_verts(os.path.join(GAME_ROOT, "hb", "hb01.HOP"))
+    group = []
+    for name in sorted(modc):
+        if jsp_stem(name) == "hb01_hub_all_ext":
+            group.extend(modc[name])
+    want = basec.get("hb01_hub_all_ext0")
+    ok = bool(want) and group == want
+    print(f"  [{'ok' if ok else 'FAIL'}] JSP split-link: mod clumps give {len(group)} "
+          f"geometries, retail {len(want) if want else 0} - "
+          f"{'element-wise equal' if ok else 'MISMATCH'}")
+    bad += 0 if ok else 1
+
     print("\nSELFTEST " + ("OK" if not bad else f"FAILED ({bad})"))
     return 1 if bad else 0
 
@@ -1747,7 +2242,7 @@ def main():
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("verb", nargs="?", default="report",
                     choices=["scan", "convert", "report", "residual", "verify",
-                             "compare", "classify", "rwtx"])
+                             "compare", "classify", "rwtx", "sound", "jsp"])
     ap.add_argument("--selftest", action="store_true", help="validate the parser (Phase 0)")
     ap.add_argument("--force", action="store_true", help="redo even when unchanged")
     ap.add_argument("--archive", action="append", default=[], metavar="REL",
@@ -1758,8 +2253,8 @@ def main():
     ap.add_argument("--timeout", type=int, default=1800,
                     help="convert: seconds allowed per archive (default 1800)")
     ap.add_argument("--tsv", metavar="PATH",
-                    help="compare | classify: write the per-row detail to PATH "
-                         "(nothing is written without it)")
+                    help="compare | classify | sound | jsp: write the per-row detail "
+                         "to PATH (nothing is written without it)")
     ap.add_argument("--emit", metavar="DIR",
                     help="rwtx: write the transcoded payloads and an index.tsv "
                          "to DIR for the driver's --rwtx (nothing is written "
@@ -1807,6 +2302,20 @@ def main():
             print("ledger empty - run: hport scan", file=sys.stderr)
             return 2
         return rwtx_verb(recs, args)
+
+    if args.verb == "sound":
+        recs = load_ledger()
+        if not recs:
+            print("ledger empty - run: hport scan", file=sys.stderr)
+            return 2
+        return sound_verb(recs, args)
+
+    if args.verb == "jsp":
+        recs = load_ledger()
+        if not recs:
+            print("ledger empty - run: hport scan", file=sys.stderr)
+            return 2
+        return jsp_verb(recs, args)
 
     if args.verb == "scan":
         recs = load_ledger()

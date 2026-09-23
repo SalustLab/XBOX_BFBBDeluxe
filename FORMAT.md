@@ -293,12 +293,40 @@ now a measurement rather than a claim — and it turns out to agree with F24.
 
 | # | fact | how it was measured |
 |---|---|---|
-| F25 | **`jspgen` reads a DFF and writes a JSP, and it refuses exactly the payloads F24 calls native.** v1.01 (30,720 B), run as `jspgen -p <gc\|ps2\|xbox> <in.dff> <out.jsp>`. It accepts DFFs of **both** version words when they carry no native chunk — the word is irrelevant to it, as F24 found for everything else — and fails cleanly on one that does: `Error: Geometry has native data, this is currently unsupported`, **exit 1**, which makes its failure a status rather than a crash. `-p ps2` and `-p xbox` write **byte-identical** output (md5 `c9f2bdcccec86d74f6f4dc373b57fb7b`); `-p gc` is larger by a vertex-copy section (6,520 vs 3,060 B on the same input) | three MODL payloads extracted from `b1/b101.HOP`: `frag_tiki_wooden_piece.dff` (0x1003ffff, no native) → 36 nodes / 24 tris; `tiki_wooden_bind.dff` (0x1400ffff, no native) → 135 / 104; `newscaster_bind.dff` (native) → refused. Binary from `seilweiss/jspgen` release v1.01, size matched against the GitHub API's published figure |
+| F25 | **`jspgen` reads a DFF and writes a JSP, and it refuses exactly the payloads F24 calls native.** v1.01 (30,720 B), run as `jspgen -p <gc\|ps2\|xbox> <in.dff> <out.jsp>`. It accepts DFFs of **both** version words when they carry no native chunk — the word is irrelevant to it, as F24 found for everything else — and fails cleanly on one that does: `Error: Geometry has native data, this is currently unsupported`, **exit 1**, which makes its failure a status rather than a crash. `-p ps2` and `-p xbox` write **byte-identical** output (md5 `c9f2bdcccec86d74f6f4dc373b57fb7b`); `-p gc` is larger by a vertex-copy section (6,520 vs 3,060 B on the same input) | three MODL payloads extracted from `b1/b101.HOP`: `frag_tiki_wooden_piece.dff` (0x1003ffff, no native) → 36 nodes / 24 tris; `tiki_wooden_bind.dff` (0x1400ffff, no native) → 135 / 104; `newscaster_bind.dff` (native) → refused. Binary from `seilc/jspgen` release v1.01 — the fetched release JSON (`tmp/jspgen/rel.json`) names the owner `seilc`, not `seilweiss` as this row first read; same release, asset `jspgen.exe`, size 30,720 B matched against the API's published figure |
 | F26 | **A `jspgen` JSP is Xbox-shaped despite the ps2 alias.** Top level is `[0xbeef01, 0xbeef02]`, with `COLL` (`0x4c4f4343`) as a child of `0xbeef01` and the `JSP` marker (`0x50534a`) under `0xbeef02` — the same signature retail Xbox carries on `b1/b101.HOP::b101_sandy_boss_stage_gc_1` (136,012 B). The `-p xbox` output is therefore not obviously the wrong dialect, which is the thing that would have made the ps2 alias useless | `rw_sections` over the generated `.jsp` files and over all **100** retail Xbox `JSP ` payloads, which split into `[0xbeef01, 0xbeef02]` and a `[0x10]` (Clump) family — some retail assets under the `JSP ` code are clump-shaped, not collision |
-| F27 | **A JSP does not name its source DFF, and its surface names do not identify one.** A JSP payload carries per-surface **material** names (`ground_day`, `rock_sand_mtn_purple`, `inivisible_wall`), not a model reference. Matching those against every MODL in the same archive yields overlaps of 3–13 names out of 293–1,323 — 1–4%, i.e. common names colliding, not a link | 183 JSP payloads scanned for printable-ASCII runs; each JSP's name set intersected with each same-archive MODL's. Also: **0 of 184** distinct JSP names match a MODL name in **either** tree, exact or with a `.dff` suffix or with a `_gc` suffix stripped |
+| F27 | **A JSP does not name its source DFF, and its surface names do not identify one.** A JSP payload carries per-surface **material** names (`ground_day`, `rock_sand_mtn_purple`, `inivisible_wall`), not a model reference. Matching those against every MODL in the same archive yields overlaps of 3–13 names out of 293–1,323 — 1–4%, i.e. common names colliding, not a link | This row read "183 JSP payloads scanned" and **183 is not reproducible** — no count in either tree equals it. The tree holds 374 mod `JSP ` entries, 331 distinct `(archive, name)`, 222 distinct payload bodies, 202 residue occurrences and 184 distinct names; the re-run used all 331 distinct occurrences. The conclusion is unchanged and gets *stronger*: the overlap re-measured 1–6 strings out of 273–2,812 (0.00–0.07), i.e. collision noise, not a link. Also: **0 of 184** distinct JSP names match a MODL name in **either** tree, exact or with a `.dff` suffix or with a `_gc` suffix stripped |
 
-**Consequence for `PLAN.md` Phase 3 item 3.** The tool is no longer the blocker; identifying
-the input is. Nothing in either tree says which DFF built which JSP.
+**Consequence for `PLAN.md` Phase 3 item 3 — superseded 2026-09-22.** The row above is right that
+a JSP does not name its source DFF, and the item then concluded that identifying the DFF was the
+work. **F32 refutes the premise rather than the conclusion**: there is no DFF to identify, because
+the mod's level JSPs are not re-serializations of a model at all — they are retail's own level
+geometry, split. The identification question does not need answering; it needs discarding.
+
+## 5d. The sound family, and the JSP split-link (F28–F32, measured 2026-09-22)
+
+Phases 3.0 and 3.1 left 6,194 residue occurrences classified `n/a` — `rw_residue_class` had
+branches for `RWTX` and `MODL` only and returned before reading a byte for anything else. These
+facts close that, and two of them replace earlier accounts outright.
+
+| # | fact | how it was measured |
+|---|---|---|
+| F28 | **A `SND `/`SNDS` payload carries no header of its own, so it is not self-describing: its only description is its SNDI entry.** `b1/b101.HOP::B101_Score_buzz_loop` begins `39 11 01 00 17 1e 04 70 …` — straight into data — and no u32 at 0/4/8 reads as a sample count, a nibble count or a sample rate under either endianness. 43 of the mod's 3,768 `SND ` occurrences are all-zero payloads (`patFootstepDummy` is 256 zero bytes); the other 3,725 are `headerless` | `python hport.py classify` (the new branches); direct reads of `b1/b101.HOP`, `b1/b103.HOP`, `b1/b106.HOP` |
+| F29 | **SNDI is two unrelated dialects and they partition cleanly: GameCube is `16 + 100·entries` big-endian, Xbox is `12 + 44·entries` little-endian.** The partition is exact rather than a near-miss — **no integer n satisfies `16+100n == 12+44n`** — so, unlike the paletted/CMPR and native/version-word pairs, there is no ordering to get wrong here. Mod: **139 archives, all `gc-table`**; retail: **63 archives, all `xbox-table`** | `python hport.py sound`; `--selftest` asserts the disjointness of the two layouts |
+| F30 | **The driver's SNDI rewrite is entirely two field classes — the header counts and the per-entry `Sound` assetID — and it is endianness, not a value change.** 23,106 differing bytes over 569,924 compared (4.054%), and every one is attributed: 14,740 bytes in `SND[Sound]` + 7,844 in `SNDS[Sound]` + the three header counts (nSND 266, nSNDS 192, nCIN 64) = 23,106 exactly. Nothing lands in any 16-bit field (`Loop`, `format`, `yn1`, `yn2`, `gain_factor`, the `coefs`) and nothing lands in `discarded` | `python hport.py sound`, which attributes every differing byte to the field it fell in via the vendor's read order. **This refutes `NEXT_PHASE.md` §3.1 both ways**: "16-bit values that wrap" and the `IM\x00-` → `IM\x00.` byte do not appear in the accounting, and "no byte-swapping of any kind" is wrong — the mechanism is the hardcoded big-endian reader (`AssetSNDI_GCN_V1.cs:126`) meeting the little-endian writer `Save()` hands it |
+| F31 | **The SNDI entry's declared length reproduces its payload's size under `ceil32(ceil(num_adpcm_nibbles/2))` for 91.43% of `SND ` and 93.36% of `SNDS` elements** — 39/133 and 39/96 archives exact. The residual is small and **not explained**: the largest single case is a table row declaring 4 bytes against a 256-byte payload, and `b1/b106.HOP` has three near-misses (8576/8568 ×2, 20512/20704). The relation is therefore well-supported and not a law | `python hport.py sound`; the 32-byte grid is the RWTX mip family (F21) but a different rule — `b1/b106.HOP` has a payload of 6406 B, which is not on it |
+| F32 | **A mod level's clump JSP and its retail twin are the same geometry: the mod's clump JSPs, grouped by name-stem, reproduce retail's per-geometry vertex-count list *element for element*.** 52 of 52 comparable stems, **13,418 geometries**, zero count mismatches, zero zero-geometry rows. A mod level is shipped split as `<level>0..N` beside a retail `<level>0`, and concatenating the mod's parts by stem gives retail's list exactly. **Bound, not proof**: this establishes the partition at per-geometry vertex *count* level. Whether the vertex *values* are also identical is not established — the mod's geometry lives in `0x0510` native chunks and comparing those needs a decoder this repository does not have | `python hport.py jsp --tsv tmp/jsp.tsv`; `--selftest` asserts the `hb01_hub_all_ext` stem against the retail twin, so a regression fails loudly instead of moving a residue count |
+| F32b | **One retail clump JSP has no mod counterpart at all: `hb/hb00.HOP::prolog_BSP` (with its `prolog_BSP0` sibling).** The DELUXE mod ships no JSP for that level. Nothing is missing from `out/` — the mod is the authority on its own content | `python hport.py jsp`'s `no-mod-group` verdict; the same walk lists both retail names |
+
+Two corrections this measurement forced on earlier rows, besides F30's:
+
+- **`CIN` table rows have no payload of their own.** `b1/b103.HOP` declares 26 SNDI entries
+  (19 `SND` + 3 `SNDS` + 4 `CIN`) against only 22 payloads. Reading `rows[nSND:]` as "the SNDS
+  entries" — the obvious grouping, and the one this session wrote first — invents four payloads
+  that do not exist and reports a false length mismatch. 56 `CIN` rows across 32 archives.
+- **`ADBG.alignment` is not the whole sound story.** F16 is accurate and unchanged (`SND `/`SNDS`
+  are `0x20` on GameCube and `0x800` on Xbox); `SNDI` is `0` on **both**, so it is not in that
+  family despite sharing the code prefix.
 
 ## 6. `.HIP` and `.HOP` are INDEPENDENT archives
 
@@ -351,7 +379,7 @@ an empty asset, not an external pointer. This reads every archive (~3.2 GB), so 
 is deliberately **not** part of `--selftest`.
 
 **Numbering.** `F`-numbers belong to this file and form a single contiguous series,
-**F1–F27** — every number means exactly one thing. `PLAN.md`'s conversion and tooling
+**F1–F32** — every number means exactly one thing. `PLAN.md`'s conversion and tooling
 facts use a separate **`P`** series (P1–P6), so the two documents can be cited side by
 side without ambiguity. `hport.py:29` used to read `"SNDS added in F12"`, a fact
 number that never existed; the SNDS fact is part of **F9** and the citation has been
@@ -377,7 +405,7 @@ reconnaissance, and the rest of this table keeps its caveat.
 |---|---|---|
 | Industrial Park | `Edit → Convert Archive`, GameCube→Xbox | converts the container + data assets; does **not** convert texture/model/JSP/sound |
 | Magic.TXD | `RWTX` texture | TXD version `Custom **3.5.0.0**` for BFBB Xbox. **Scriptable? — not verified; decides the schedule** |
-| `seilweiss/jspgen` | regenerates JSP | **Since measured — see F25–F27.** The `-p gc\|ps2\|xbox` CLI is real and it runs here; it refuses native-data DFFs (F24's class) with exit 1, and `ps2` and `xbox` are the same output. What is *not* verified is which DFF to feed it: no JSP names one (F27) |
+| `seilc/jspgen` | regenerates JSP | **Since measured — see F25–F27.** The `-p gc\|ps2\|xbox` CLI is real and it runs here; it refuses native-data DFFs (F24's class) with exit 1, and `ps2` and `xbox` are the same output. The earlier caveat here — "which DFF to feed it: no JSP names one (F27)" — is **moot as of 2026-09-22**: F32 shows a mod level is retail's own geometry split, so there is no source DFF to identify. The owner reads `seilc` in the fetched release JSON; the row said `seilweiss` |
 | CXBX-Reloaded | test `default.xbe` | **does not render many models** — a wrong version passes the test and then hangs on the console |
 
 ---
