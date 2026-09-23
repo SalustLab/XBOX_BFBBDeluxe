@@ -34,9 +34,9 @@ and Phase 3.2 shows 11,012 of the rest need nothing at all.
 The parser's number is the irreducible core, and it holds: nothing it reports is missing
 at runtime, and every asset whose file code Industrial Park cannot convert is reported.
 
-**Nothing substitutes — now a decision rather than a pending step.** No code anywhere replaces
-an unconvertible asset with its retail twin; the `substitutable` row counts assets that *have*
-a twin to take. Phase 3 measured what substitution would buy and declined it: 11,012 of those
+**No retail twin substitutes — a decision rather than a pending step.** No code replaces an
+unconvertible asset with its retail twin (the only substitution is Phase 3.1's transcodes of
+the mod's own textures); the `substitutable` row counts assets that *have* a twin to take. Phase 3 measured what substitution would buy and declined it: 11,012 of those
 pairs are **already byte-identical to what retail ships**, so substituting them is a no-op, and
 substituting the rest would overwrite the mod's own content with retail. The driver's total
 measures the problem, not progress against it.
@@ -50,13 +50,16 @@ were one gap in `InitRendererGeometry`, not a real incompatibility.
 
 **Phase 2 complete — the sweep has run.** All 248 archives converted, zero failed: 1.309 GiB
 of GameCube input became 1.316 GiB of output (**1.006×**, +7.8 MiB — the earlier "~1.55 GiB,
-alignment `0x20`→`0x800`" estimate was wrong twice over: per-payload alignment is `0x20` on
-both platforms, and the `0x800` is the file-level grid, `FORMAT.md` F14). `hport verify`
+alignment `0x20`→`0x800`" estimate was wrong: `ADBG.alignment` is `0` for most types on both
+platforms and `0x20`→`0x800` only for the sound family, `FORMAT.md` F16, while the `0x800` is
+also the file-level grid, F14). `hport verify`
 re-parses every output and confirms each indexes exactly the assets its source did, that
 every length sits on the `0x800` grid, and that no output carries a `HIPB` chunk.
 
-Verification here is **structural only**: archive and section counts, not a running game.
-Nothing has been played on an emulator or a console yet — that is Phase 4 (`PLAN.md`).
+Verification here is **structural, plus a pixel oracle for textures**: `hport verify` checks
+counts and grids, and `hport rwtx --oracle` decodes every transcoded texture against its
+retail twin. Nothing has been played on an emulator or a console yet — that is Phase 4, now
+the next step (`PLAN.md`).
 
 **Phase 3 runs as measurement, and the handoff's premises did not survive the bytes** — which
 is the finding, not a setback. Each correction below is recorded rather than implemented
@@ -69,8 +72,8 @@ what it actually is. Three premises fell:
   retail Xbox ships 32-bit RGBA — the sampled pair differs 3.454×. It is a re-encode.
 - **`Extension_0003`/`NativeDataPLG_0510` are C# class names, not byte markers.** Zero ASCII hits
   across 4,840 sampled payloads; detection is a real section walk.
-- **txdgen is on disk and accepts `XBOX`**, but every call site hardcodes `targetVersion=VC`, so
-  it cannot emit the 3.5.0.0 word this port needs.
+- **txdgen is on disk and accepts `XBOX`**, but its XBOX target is the GTA: San Andreas dialect
+  (platform word 9, `0x1803ffff`), not BFBB's — `targetVersion` is ignored under it.
 
 | measured | |
 |---|---|
@@ -78,10 +81,18 @@ what it actually is. Three premises fell:
 | RWTX by raster | **depth 4 / type 14 = 10,134 (78.5%)** · depth 8 / type 9 = 2,336 (18.1%) |
 | RWTX shapes | only 20 distinct resolutions; 128×128 and 64×64 cover 11,099 |
 
-**3.1 — the RWTX transcode. Done.** `hport rwtx --emit` writes a replacement payload per
-texture; `hport convert --all --rwtx` substitutes them through the driver's `TryCreateAsset`
-seam. **12,911 of 12,911 occurrences, 0 refused.** Targets are bit-depth preserving: +256 MiB
-rather than the +681 a uniform-RGBA target would have cost. Driver residue 33,660 → 20,749.
+**3.1 — the RWTX transcode. Done, reopened, redone (2026-09-23).** `hport rwtx --emit` writes
+a replacement payload per texture; `hport convert --all --rwtx` substitutes them through the
+driver's `TryCreateAsset` seam. **12,911 of 12,911 occurrences, 0 refused**, in retail's own
+vocabulary: CMPR → DXT1 losslessly at 4bpp, PAL8 → swizzled PAL8 with a B,G,R,A palette, 16/32bpp
+→ swizzled 32bpp — 148.5 → 142.9 MiB. Output decoded equals source decoded on all 12,911, and
+against the retail twin the median error is 2–4 per family (`FORMAT.md` F22–F23, F33–F34).
+Driver residue 33,660 → 20,749.
+
+The first version of 3.1 was wrong in every texture family — CMPR tiling and bit order, no
+swizzle, R/B-swapped palettes, two GameCube colour models misread — and passed every check the
+repo had, because none decoded a texel. An audit caught it against the retail twins, which were
+in the tree all along; `--selftest` now checks seven fixtures against them.
 
 **3.2 — MODL: measured and refuted. Not converted.** The re-stamp experiment `PLAN.md`
 prescribed does not reproduce the twin, so that item's own rule fires: stop and report. The
@@ -139,7 +150,7 @@ Four artifacts, in layers. Each layer has exactly one job.
 | `FORMAT.md` | L0 | Byte-level truth about the `HIP`/`HOP` format. Every fact carries how it was measured. |
 | `ledger.jsonl` | L1/L2 | The only durable state store — 373 records, one JSON object per line. Nothing else holds state. |
 | `PLAN.md` | spec | The executable plan: context, measured facts, phases 0–5, risks. |
-| `hport.py` | driver | The tool. `scan`, `report`, `residual`, `--selftest` (Phase 0), `convert` (Phase 1), `verify`, and the read-only Phase 3 verbs `compare`, `classify`, `sound` and `jsp`. |
+| `hport.py` | driver | The tool. `scan`, `report`, `residual`, `--selftest` (Phase 0), `convert` (Phase 1), `verify`, `rwtx` (Phase 3.1; `--emit` writes, `--oracle` checks), and the read-only Phase 3 verbs `compare`, `classify`, `sound` and `jsp`. |
 
 `package` is named in the verb list but not yet implemented — that is Phase 5. `verify` was
 Phase 4's verb and is implemented early, because the Phase 2 sweep is unverifiable without
@@ -162,6 +173,9 @@ python hport.py verify                          # re-parse every output in out/
 python hport.py compare                         # mod payload vs retail twin (Phase 3)
 python hport.py classify                        # what each residue payload IS (Phase 3)
 python hport.py classify --tsv tmp/classify.tsv # ...with the per-occurrence detail
+python hport.py rwtx --emit tmp/rwtx            # transcode the textures (Phase 3.1)
+python hport.py convert --all --rwtx tmp/rwtx   # ...and sweep them into out/
+python hport.py rwtx --oracle                   # decode every transcode against its retail twin
 
 python gate_phase1.py         # the Phase 1 gate (--fast skips the 248-archive sweep)
 bash build.sh                 # build IndustrialPark and the driver
@@ -204,10 +218,10 @@ library.
 The inputs — deliberately. Both are large, opaque binaries and both are
 **read-only**; the pipeline never writes to them.
 
-- the retail Xbox tree (~3.2 GB)
+- the retail Xbox tree (1.73 GiB; its folder also holds the mod, ~3.2 GB together)
 - the DELUXE mod's `files/` overlay
 
-The converted output (`out/`, 1.32 GiB after the Phase 2 sweep) is likewise ignored.
+The converted output (`out/`, 1.311 GiB after the Phase 3.1 sweep) is likewise ignored.
 
 They are inputs, not work product, and they are not ours to redistribute. Back
 them up separately — git is not a substitute for a backup here.
@@ -225,15 +239,13 @@ them up separately — git is not a substitute for a backup here.
 
 ## Open risks
 
-One decides the real schedule, and it is not solved:
-
-- **`RWTX` — 12,911 occurrences.** Not a tooling problem: txdgen is bundled and does
-  accept `targetPlatform=XBOX`, it simply hardcodes `targetVersion=VC` and so cannot
-  emit RW 3.5.0.0 (`PLAN.md` P4). It is a **re-encode**, in two formats — depth 4 /
-  rasterType 14 (CMPR) at 78.5% and depth 8 / rasterType 9 (paletted) at 18.1% — across
-  up to 10 mip levels and only 20 distinct resolutions. The target struct is defined by
-  the 6,253 retail Xbox payloads in the tree. Route decided: a Python transcoder
-  (`PLAN.md` Phase 3).
+- **Nothing has run.** Structural checks and the texture oracle are all the evidence there
+  is; the first emulator run is the next step (`PLAN.md` Phase 3, remaining work). It also
+  decides the 139 CMPR textures emitted as DXT1 with transparency, a form retail never ships
+  (`tmp/rwtx/dxt1a.tsv`).
+- **Sound — 5,724 occurrences, the largest family left.** Headerless GameCube DSP-ADPCM whose
+  only description is its SNDI entry; no transcoder exists in Industrial Park, but the
+  decode inputs are all in the SNDI table (`FORMAT.md` F28–F31).
 - **`MODL` — measured and refuted; do not convert.** The version word is **not** a platform
   marker: retail ships both `0x1003ffff` and `0x1400ffff` across all 6,727 of its MODL
   payloads. What separates the classes is `NativeDataPLG` (0x0510) — **974** mod occurrences
@@ -246,7 +258,7 @@ One decides the real schedule, and it is not solved:
   came from. **11,012 pairs are byte-identical to retail and need nothing** (`FORMAT.md` F24).
 
 `PLAN.md` lists the rest. The three facts where `FORMAT.md` and `PLAN.md` used to
-disagree are closed in both documents now (`PLAN.md`:199), which is also where the two
+disagree are closed in both documents now (`PLAN.md` § "Open reconciliation items"), which is also where the two
 fact series are kept separate.
 
 ## Third-party components and licence
@@ -259,7 +271,7 @@ obligations. Internal use alone does not compel distribution. Industrial Park is
 not vendored in this repository.
 
 Other tools referenced by the plan, none of them bundled and none of them verified
-here: Magic.TXD (textures), `seilweiss/jspgen` (JSP), CXBX-Reloaded (emulator test).
+here: Magic.TXD (textures), `seilc/jspgen` (JSP; fetched and measured, `FORMAT.md` F25–F27), CXBX-Reloaded (emulator test).
 
 The **DELUXE mod itself is the work of its author** ("Gravity"), not of this
 project, and is not redistributed here. The retail game is likewise not included.

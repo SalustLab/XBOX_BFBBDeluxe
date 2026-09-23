@@ -98,9 +98,10 @@ namespace BfbbConvert
                 int count = archive.AssetCount;
                 fields.Add("\"assets_in\":" + count);
                 fields.Add("\"assets_out\":" + count);
-                // Named for what it is: the count of unconvertible assets, not a count of
-                // substitutions. Nothing substitutes - an unconvertible asset that has a
-                // retail twin still has it only after Phase 3.
+                // rwtx_overrides counts the --rwtx transcodes substituted into this
+                // archive; hport checks it against the rows it emitted. Leftover counts
+                // the unconvertible assets that remain - no retail twin is ever
+                // substituted for one.
                 fields.Add("\"rwtx_overrides\":" + archive.Substituted.Count);
                 fields.Add("\"leftover_occurrences\":" + archive.Leftover.Count);
                 fields.Add("\"leftover\":" + JsonArray(archive.Leftover));

@@ -24,6 +24,11 @@ import hport  # noqa: E402
 ROOT = os.path.dirname(os.path.abspath(__file__))
 DRIVER = hport.DRIVER
 
+# The sample is converted here, never into out/. A real conversion without --rwtx
+# would otherwise overwrite the swept output of every sample archive with GameCube
+# textures - the gate certifying an artifact by quietly reverting part of it.
+GATE_OUT = os.path.join(hport.WORKDIR, "tmp", "gate")
+
 # The sample, from the handoff doc section 8. Chosen to cover the real edge cases:
 #   ex21      - one of the 17 archives without HIPB; small
 #   mnu3      - no HIPB, PFLG 0x51 (GC PAL - FORMAT.md F5)
@@ -56,24 +61,6 @@ def check(name, ok, detail=""):
     _results.append((name, bool(ok), detail))
     print(f"  [{'ok' if ok else 'FAIL'}] {name}" + (f" - {detail}" if detail else ""))
     return bool(ok)
-
-
-def load_log():
-    """The convert log hport writes - one record per archive, keyed by tree:rel."""
-    recs = {}
-    if not os.path.exists(hport.CONVERT_LOG):
-        return recs
-    with open(hport.CONVERT_LOG, "r", encoding="utf-8") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                r = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            recs[r["key"]] = r
-    return recs
 
 
 def residue_sets(recs):
@@ -130,11 +117,27 @@ def hport_convert(rels, extra=(), timeout=1800):
 # --------------------------------------------------------------- sample checks
 
 
-def check_conversion(rels):
+def convert_sample(rels):
+    """{key: driver record} for the sample, converted into GATE_OUT.
+
+    hport.convert_archive is the same call `hport convert` makes, so the records
+    are the ones the log would hold - but they are not appended to it, and nothing
+    under out/ is written.
+    """
+    log = {}
+    for rel in rels:
+        entry = hport.convert_archive(rel, 1800, False, outdir=GATE_OUT)
+        log[entry["key"]] = entry
+        print(f"  | {rel} {entry.get('status')} leftover={entry.get('leftover_occurrences')}"
+              + (f" error={entry.get('error')}" if entry.get("status") == "failed" else ""))
+    return log
+
+
+def check_conversion(rels, outdir):
     """Section 8 items 1-3: re-parse every output and compare against its input."""
     for rel in rels:
         rec = hport.recs["mod:" + rel]
-        out_path = os.path.join(hport.OUTDIR, rel)
+        out_path = os.path.join(outdir, rel)
         if not os.path.exists(out_path):
             check(f"{rel}: output exists", False, out_path)
             continue
@@ -155,7 +158,7 @@ def check_conversion(rels):
               ch["pcnt"] == len(assets))
 
 
-def check_residue(rels, base, per_archive, label="sample"):
+def check_residue(rels, base, per_archive, log, label="sample"):
     """Section 8 items 4-5: confront the driver's runtime list with the parser's.
 
     The two readings come from opposite directions - hport works from the four-character
@@ -173,7 +176,6 @@ def check_residue(rels, base, per_archive, label="sample"):
                     refuses, e.g. a BSP asset, which is constructed as AssetJSP
                     (ArchiveEditorFunctions.cs:814-816, the same case as AssetType.JSP).
     """
-    log = load_log()
     runtime_distinct, parser_distinct = set(), set()
     substitutable, unlisted = set(), set()
     fallback_occ = 0
@@ -285,19 +287,15 @@ def main():
     sample = list(SAMPLE) + ([zero] if zero else [])
     print(f"  zero-residue archive: {zero}")
 
-    print("=== convert ===")
-    rc, out, err, timed_out = hport_convert(sample)
-    if timed_out:
-        return check("convert finished", False, "TIMED OUT") and 0 or 1
-    print(f"  convert rc={rc}")
-    for line in out.strip().splitlines():
-        print(f"  | {line}")
-    if err.strip():
-        print(f"  stderr: {err.strip()[:400]}")
+    print(f"=== convert (into {GATE_OUT}, not out/) ===")
+    sample_log = convert_sample(sample)
+    for rel in sample:
+        entry = sample_log["mod:" + rel]
+        check(f"{rel} converted", entry.get("status") == "ok", entry.get("error") or "")
 
     print("=== checks (section 8) ===")
-    check_conversion(sample)
-    check_residue(sample, base, per_archive, label="sample")
+    check_conversion(sample, GATE_OUT)
+    check_residue(sample, base, per_archive, sample_log, label="sample")
     check_corrupt()
     check_scan_idempotent()
 
@@ -309,7 +307,10 @@ def main():
         print(f"  rc={rc}")
         for line in out.strip().splitlines()[-12:]:
             print(f"  | {line}")
-        distinct, occurrences, _runtime, unlisted = check_residue(all_rels, base, per_archive, label="all")
+        # The dry sweep's own records: residue_only, and so un-swept by construction.
+        sweep_log = hport.load_convert_log(residue_only=True)
+        distinct, occurrences, _runtime, unlisted = check_residue(
+            all_rels, base, per_archive, sweep_log, label="all")
         check(f"[all] parser distinct == {len(hard)} (FORMAT.md F13)", distinct == hard)
         check(f"[all] parser occurrences == 3811 (FORMAT.md F13)", occurrences == 3811,
               f"got {occurrences}")

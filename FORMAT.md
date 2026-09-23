@@ -162,7 +162,7 @@ and JSP.
 
 **The count, corrected.** `hport` reports **2,151**, not the 2,075 this section
 previously stated. The 2,075 is stale rather than contradictory: it predates `SNDS`
-being added to `UNCONVERTIBLE` (`hport.py:29`), and 2151 − 2075 = **76**, exactly
+being added to `hport.UNCONVERTIBLE`, and 2151 − 2075 = **76**, exactly
 the SNDS count. The 2,484 was an estimate and is superseded.
 
 The 2,151 agrees type by type with an independent reading of Industrial Park's
@@ -174,8 +174,9 @@ Phase 1's job.
 **Distinct ≠ workload.** The 2,151 counts *distinct* pairs — `hard` is a `set` in
 `view_report`. Counted once per archive, the residue is **3,811 occurrences**, 1.77×
 larger. Phase 3 budgets per occurrence; 2,151 is the metric for validating the parser.
-Neither number is a count of substitutions: no substitution code exists (`PLAN.md` P2), so
-both measure the size of the problem, not progress against it.
+Neither number is a count of substitutions: no retail twin is ever substituted for an
+asset (`PLAN.md` P2) — the only substitution is `--rwtx`'s transcodes, which the parser does
+not see — so both measure the size of the problem, not progress against it.
 
 Verify the distinct count with `hport report` (the `NON-CONVERTIBLE` line) and
 `hport residual | wc -l` (must be 2,151).
@@ -218,7 +219,7 @@ three MODL classes are reachable in `b1/b101.HOP`, and — the regression — th
 native-carrying payload stamped `0x1400ffff` still classifies `gc-native`) and
 `hport classify` re-run, which is read-only and therefore idempotent.
 
-### The GameCube raster, byte for byte (F20–F23, measured 2026-09-22)
+### The GameCube raster, byte for byte (F20–F23 measured 2026-09-22; F33–F34 and the F22/F23 corrections 2026-09-23)
 
 Measured with `python hport.py rwtx` (Phase 3.1's verb; read-only without
 `--emit`) and by hand against the file. `gc_rwtx_body` refuses any payload whose
@@ -230,17 +231,29 @@ refusals.
 |---|---|---|
 | F20 | **A GameCube `RWTX` raster body is `preamble(104) │ palette │ BE u32 totalMipMapDataSize │ levels`.** The preamble is `platformType(4) addr/filter(4) gcnUnknown(16) name(32) alphaName(32) rasterFormat(4) w/h(4) depth/mips/type/comp(4) u32(4)`. The palette is **16-bit** entries — 256 × BE u16 (512 B) when `RASTER_PAL8`, 32 B when `RASTER_PAL4`, absent otherwise. **The Xbox side has neither the trailing u32 nor a 16-bit palette**: its palette entries are 32-bit, which is the concrete content of F17's "re-encode" for the paletted class | `Particle_cloud` 104+512+4+4096 = 4716 exact; `chr_fish_C` 104+0+4+2816 = 2924 exact; `reel2` 104+0+4+349632 = 349740 exact |
 | F21 | **A mip level is a whole number of tiles, 32 B each (64 B at 32bpp).** The *pixel* footprint of a 32-byte tile is what varies by format: **8×8 at 4bpp, 8×4 at 8bpp, 4×4 at 16bpp**. A per-level "round the raw size up to 32" rule fits every square family and is **wrong** for the rest — `32×8` at 4bpp is 4+2+1+1+1+1 tiles = **320 B**, not 288 | `hport.py --selftest` asserts the level table on three families; the 4 non-square cases it used to refuse all resolve under the tile rule |
-| F22 | **Retail's own texture vocabulary is mostly 8-bit paletted, and contains no DXT at all.** All **6,312** retail Xbox `RWTX` payloads are platformType 5: `PAL8\|C888` (0x2600) **4,519** · `C8888` (0x0500) 1,185 · `C888` (0x0600) 349 · `PAL8\|C8888` 197 · `C888` comp 12 55 · `PAL4\|C888` 7. DXT-family rasters: **zero** | `python hport.py rwtx`'s retail scan, or the same walk over `ledger.jsonl`'s `base` records |
-| F23 | **The depth-4 majority is CMPR, not paletted `CI4`.** It carries no palette region and no `RASTER_PAL4`/`RASTER_PAL8` bit, so it cannot be paletted. Decoding it as DXT1 with **big-endian endpoints** renders a coherent texture where the little-endian reading renders DXT noise | `hport classify` used to report these as `gc-paletted` because it tested `bitDepth <= 8`, which is true of both; it now reads the colour model out of `rasterFormatFlags` (0x0F00) and reports `gc-cmpr` |
+| F22 | **Retail's own texture vocabulary is mostly 8-bit paletted — and it does include DXT1.** All **6,312** retail Xbox `RWTX` payloads are platformType 5: `PAL8\|C888` (0x2600) **4,519** · `C8888` (0x0500) 1,185 · `C888` (0x0600) 349 · `PAL8\|C8888` (0x2500) 197 · **DXT1** (`C888`, dxtCompression **12**) 55 · `PAL4\|C888` 7. *Corrected 2026-09-23:* this row said "DXT-family rasters: **zero**", reading the 55 as a `comp 12` curiosity. They are DXT1 — a 64×64 texture with 7 levels holds exactly 2,048+512+128+32+8+8+8 = **2,744** B, 4bpp with an 8-byte block floor — and retail's `db/db05.HOP::tiki_wooden.RW3` is byte-for-byte the DXT1 re-statement of the mod's CMPR (F23). **Only the DXT1 textures carry mip levels**: all 6,257 others are single-level. rasterType is 4 and filter/addressing `01 11 00 00` on all 6,312 | `python hport.py rwtx --oracle` reads every retail twin; the census is `xbox_rwtx_body` over `ledger.jsonl`'s `base` records |
+| F23 | **The depth-4 majority is CMPR, not paletted `CI4`, and CMPR is *tiled*.** It carries no palette region and no `RASTER_PAL4`/`RASTER_PAL8` bit, so it cannot be paletted. Its blocks are DXT1-shaped with **big-endian endpoints**, but they are stored as **8×8 tiles of four sub-blocks** (top-left, top-right, bottom-left, bottom-right) and each row byte holds its four 2-bit indices **MSB-first**. *Corrected 2026-09-23:* this row said the blocks are linear and read LSB-first; that reading "renders a coherent texture" only to the eye — against the retail twin it misses by **26–55** mean error, the tiled MSB-first reading by **3.85** (median of 8,626), and by **0.0** where retail itself shipped the texture as DXT1 | `python hport.py rwtx --oracle`; `--selftest` asserts `tiki_wooden.RW3` byte-equal to retail on every level. `hport classify` used to report these as `gc-paletted` because it tested `bitDepth <= 8`; it reads the colour model out of `rasterFormatFlags` (0x0F00) |
+| F33 | **Retail's uncompressed Xbox rasters are swizzled, and their colours are stored B,G,R,A.** PAL8 indices and 32bpp texels sit in NV2A (Morton) order — x and y bits interleaved, x first, the longer side's surplus bits last — and palette entries and 32bpp texels are both B,G,R,A. DXT1 is not swizzled. Read linearly, retail's PAL8/32bpp twins miss their GameCube source by 32–84 mean error; swizzled, by 1–10. Palette read as R,G,B,A misses by 24–92, as B,G,R,A by 1–6. Non-square too: `ui_prawn_icon` (128×64) matches its twin's alpha mask to **0.26** x-first, **58.7** y-first. `hasAlpha` (+76) is 1 exactly when the colour model is C8888 | `python hport.py rwtx --oracle` (all twins); `--selftest` (seven families + the non-square case) |
+| F34 | **Two GameCube colour models are not what their RenderWare names say.** `C4444` (0x0300) — and `C1555` (0x0100), its opaque half — is **GX RGB5A3**: top bit set = opaque RGB555, clear = 3-bit alpha + RGB444, in textures and palettes alike (ARGB4444 misses the twin by 33.5 on 16bpp and 6.2 on PAL8, RGB5A3 by 3.3 and 2.1). And **32bpp is GX RGBA8**: each 4×4 tile is 32 bytes of A,R pairs followed by 32 of G,B (read as packed texels it misses by 57–66; this way by 0–12, and `b3/b310.HOP::fence_netted.RW3` matches retail at **0.0**) | `python hport.py rwtx --oracle`; `--selftest` fixtures `shadow_round`, `bowling_lane`, `fence_netted.RW3` |
 
 `F17`'s "3.454×" describes **one** texture, `Particle_cloud`, and retail choosing
 32bpp for it. Across the whole residue the same policy would cost **+681 MiB**
-(148.5 → ~829 MiB) against `PLAN.md` Phase 5's 1.71 GiB budget, because retail
-chooses 32bpp for only 1,589 of its 6,312 textures. Bit-depth preserving targets
-cost **+256 MiB** (148.5 → 404.4 MiB): 4bpp CMPR widens to 16bpp `C565`/`C4444`
-(8,621 + 1,513), 8bpp stays 8bpp with a widened palette (2,336 — indices are
-copied verbatim, so no quantiser is needed), 32bpp and 16bpp are re-stamped
-(289 + 152).
+(148.5 → ~829 MiB) against `PLAN.md` Phase 5's 1.71 GiB budget.
+
+**The transcode uses retail's vocabulary and nothing else (2026-09-23), and costs
+−5.6 MiB (148.5 → 142.9).** CMPR → DXT1 (9,995 + 139 with transparency), a lossless
+re-statement at the source's own 4bpp, every level; PAL8 → PAL8 with a B,G,R,A
+palette and swizzled indices (2,336); 32bpp and 16bpp → swizzled 32bpp B,G,R,A
+(289 + 152). The non-DXT formats keep level 0 only, as all 6,257 non-DXT retail
+textures do. Output decoded equals source decoded, texel for texel, on **12,911 of
+12,911** (`rwtx --oracle`). The one form retail never exercises is DXT1 with
+transparency (`C1555`); those 139 are listed in `tmp/rwtx/dxt1a.tsv` for the first
+emulator run.
+
+The superseded first transcode (2026-09-22, "+256 MiB") widened CMPR to 16bpp
+`C565`/`C4444` and wrote every raster linear with an R,G,B,A palette. Every family
+was wrong against the retail twin (F23, F33, F34), and `--selftest` passed
+throughout, because none of its RWTX checks decoded a texel.
 
 **`P4`'s stated reason for rejecting `txdgen` is wrong, though its conclusion
 holds.** `targetVersion` is *ignored* under `targetPlatform=XBOX`: asked for
@@ -379,7 +392,7 @@ an empty asset, not an external pointer. This reads every archive (~3.2 GB), so 
 is deliberately **not** part of `--selftest`.
 
 **Numbering.** `F`-numbers belong to this file and form a single contiguous series,
-**F1–F32** — every number means exactly one thing. `PLAN.md`'s conversion and tooling
+**F1–F34** — every number means exactly one thing. `PLAN.md`'s conversion and tooling
 facts use a separate **`P`** series (P1–P6), so the two documents can be cited side by
 side without ambiguity. `hport.py:29` used to read `"SNDS added in F12"`, a fact
 number that never existed; the SNDS fact is part of **F9** and the citation has been

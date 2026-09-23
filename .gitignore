@@ -1,6 +1,6 @@
 # Inputs are never versioned: the retail Xbox tree (~3.2 GB) and the DELUXE mod's
 # `files/` overlay live as siblings of this repo, are read-only, and are not ours
-# to redistribute. Converted output (Phase 2, ~1.55 GiB) is ignored the same way.
+# to redistribute. Converted output (out/, ~1.6 GB) is ignored the same way.
 
 # Converted / packaged output
 /out/
