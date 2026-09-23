@@ -83,6 +83,40 @@ def parse_entries(data):
     return out
 
 
+def parse_ahdr(data):
+    """Every AHDR entry with the fields parse_entries leaves out, as dicts.
+
+    Keys: type, name, id (AHDR+8, unique within an archive - F15), off, size,
+    flags (AHDR+28), align (ADBG+8, F16), checksum (the ADBG's last u32). The
+    same scan and the same sane-size rule as parse_entries, so the two agree on
+    which entries exist; parse_entries keeps its tuple shape for its callers.
+    """
+    out = []
+    i = 0
+    while True:
+        i = data.find(b"AHDR", i)
+        if i < 0:
+            break
+        sz = int.from_bytes(data[i + 4:i + 8], "big")
+        if not (0x20 <= sz <= 0x800):
+            i += 4
+            continue
+        aid, typ, off, size, _plus, flags = struct.unpack_from(">I4sIIII", data, i + 8)
+        e = {"type": typ.decode("latin-1", "replace"), "name": "", "id": aid, "off": off,
+             "size": size, "flags": flags, "align": None, "checksum": None}
+        j = data.find(b"ADBG", i + 8, i + 8 + sz)
+        if j > 0:
+            asz = int.from_bytes(data[j + 4:j + 8], "big")
+            nlen = asz - 8 if 8 < asz <= 0x400 else 24
+            e["name"] = data[j + 12:j + 12 + nlen].split(b"\x00")[0].decode("latin-1", "replace")
+            e["align"] = int.from_bytes(data[j + 8:j + 12], "big")
+            if 12 <= asz <= 0x400:
+                e["checksum"] = int.from_bytes(data[j + 4 + asz:j + 8 + asz], "big")
+        out.append(e)
+        i += 8
+    return out
+
+
 def parse_assets(data):
     """(type, name) of every asset indexed in the archive. Reads the AHDR+ADBG pair."""
     return [(t, n) for t, n, _, _ in parse_entries(data)]
@@ -910,6 +944,165 @@ def compare(recs, args):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as fh:
             fh.write("mod_rel\tpair\tretail_rel\tmod_off\tmod_size\tretail_size\tclass\n")
+            for row in detail:
+                fh.write(row + "\n")
+        print(f"tsv: {path} ({len(detail)} rows)")
+    return 0
+
+
+def swap_words(out, ret):
+    """Differing aligned u32 words of two equal-size payloads, by kind.
+
+    (Counter of 'bswap32' | 'bswap16x2' | 'other', Counter of (offset, kind)).
+    A word whose output is the byte-reversal of retail's is a field the
+    converter left in GameCube order - F7's rule read the other way round: a
+    swap match is not proof the content is equal, but a field-level one, at the
+    same offset across a type, is a serializer that forgot a field (F35).
+    """
+    kinds, offs = Counter(), Counter()
+    for i in range(0, len(out) - 3, 4):
+        a, b = out[i:i + 4], ret[i:i + 4]
+        if a == b:
+            continue
+        if a == b[::-1]:
+            k = "bswap32"
+        elif a == b[1::-1] + b[3:1:-1]:
+            k = "bswap16x2"
+        else:
+            k = "other"
+        kinds[k] += 1
+        offs[(i, k)] += 1
+    return kinds, offs
+
+
+def classify_converted(ob, sb, rb):
+    """(class, Counter of swapped (offset, kind)) for one IP-converted payload `ob`,
+    against its GameCube source `sb` and retail twin `rb` - compare --converted's
+    rule, shared with the gate so the two cannot disagree."""
+    if ob == rb:
+        return "identical", Counter()
+    if ob == sb:
+        return "gc-passthrough", Counter()
+    if len(ob) != len(rb):
+        return "size", Counter()
+    kinds, offs = swap_words(ob, rb)
+    swapped = Counter({k: v for k, v in offs.items() if k[1] != "other"})
+    if not swapped:
+        return "other", swapped
+    return ("swap-only" if not kinds["other"] else "swap+other"), swapped
+
+
+def compare_converted(recs, args):
+    """`compare --converted`: Phase 1/2's semantic check, read-only.
+
+    Every asset Industrial Park converted (a code outside UNCONVERTIBLE) is read
+    from out/ and set against its retail twin - same `type:name`, same rel when
+    retail has it, else the first rel that does (compare()'s rule). Where the mod
+    did not change an asset, IP's conversion of it must be byte-identical to
+    what retail ships; that is the whole oracle, and 90% of a 6-archive sample
+    meets it. Per pair:
+
+      identical        out == retail
+      gc-passthrough   out == the GameCube source and != retail: never converted
+      swap-only        same size; every differing word is a byte-swap of retail's
+      swap+other       same size; some are, some are not
+      other            same size; none are - content (a mod edit) or a new field
+      size             sizes differ - content, or a serializer that adds/drops
+
+    assetID, AHDR flags, ADBG alignment and checksum are compared on the side.
+    """
+    if not os.path.isdir(GAME_ROOT) or not os.path.isdir(OUTDIR):
+        print("compare --converted: an input tree or out/ is missing", file=sys.stderr)
+        return 2
+    base_of = defaultdict(set)
+    for r in recs.values():
+        if r["tree"] == "base" and is_valid(r):
+            for a in r["assets"]:
+                if a.split(":", 1)[0] not in UNCONVERTIBLE:
+                    base_of[a].add(r["rel"])
+
+    # Plan from the ledger alone, then read each retail archive once - as compare().
+    mods = sorted(r["rel"] for r in recs.values() if r["tree"] == "mod" and is_valid(r))
+    plan, need = {}, defaultdict(set)
+    for rel in mods:
+        for a in set(recs["mod:" + rel]["assets"]):
+            cands = base_of.get(a)
+            if cands:
+                rr = rel if rel in cands else sorted(cands)[0]
+                plan[(rel, a)] = rr
+                need[rr].add(a)
+    retail = {}
+    for rr in sorted(need):
+        with open(os.path.join(GAME_ROOT, rr), "rb") as fh:
+            data = fh.read()
+        for e in parse_ahdr(data):
+            key = f"{e['type']}:{e['name']}"
+            if key in need[rr] and (rr, key) not in retail:
+                retail[(rr, key)] = (e, data[e["off"]:e["off"] + e["size"]])
+
+    per_type = defaultdict(Counter)
+    swap_offs = defaultdict(Counter)
+    meta = defaultdict(Counter)
+    detail = []
+    n_missing = 0
+    for rel in mods:
+        opath = os.path.join(OUTDIR, rel)
+        if not os.path.exists(opath):
+            n_missing += 1
+            continue
+        with open(opath, "rb") as fh:
+            odata = fh.read()
+        with open(os.path.join(MOD_ROOT, rel), "rb") as fh:
+            sdata = fh.read()
+        src = {}
+        for e in parse_ahdr(sdata):
+            src.setdefault(f"{e['type']}:{e['name']}", sdata[e["off"]:e["off"] + e["size"]])
+        seen = set()
+        for e in parse_ahdr(odata):
+            key = f"{e['type']}:{e['name']}"
+            if key in seen or (rel, key) not in plan:
+                continue
+            seen.add(key)
+            got = retail.get((plan[(rel, key)], key))
+            if got is None:
+                continue
+            re_, rb = got
+            ob = odata[e["off"]:e["off"] + e["size"]]
+            t = e["type"]
+            cls, swapped = classify_converted(ob, src.get(key), rb)
+            swap_offs[t].update(swapped)
+            per_type[t][cls] += 1
+            for f in ("id", "flags", "align", "checksum"):
+                if e[f] != re_[f]:
+                    meta[t][f] += 1
+            if args.tsv:
+                detail.append(f"{rel}\t{key}\t{plan[(rel, key)]}\t{cls}\t{len(ob)}\t{len(rb)}")
+
+    classes = ("identical", "gc-passthrough", "swap-only", "swap+other", "other", "size")
+    print(f"compare --converted: {sum(sum(c.values()) for c in per_type.values())} "
+          f"IP-converted assets with a retail twin, over {len(mods) - n_missing} outputs")
+    print()
+    print(f"{'type':6s} {'n':>6} " + " ".join(f"{c:>14s}" for c in classes) + "   swapped fields")
+    tot = Counter()
+    for t in sorted(per_type, key=lambda x: (-sum(per_type[x].values()), x)):
+        c = per_type[t]
+        tot.update(c)
+        top = ", ".join(f"+{o} {k} x{v}" for (o, k), v in swap_offs[t].most_common(3))
+        print(f"{t:6s} {sum(c.values()):>6} " + " ".join(f"{c[k]:>14}" for k in classes)
+              + (f"   {top}" if top else ""))
+    print(f"{'TOTAL':6s} {sum(tot.values()):>6} " + " ".join(f"{tot[k]:>14}" for k in classes))
+    moved = {t: dict(m) for t, m in meta.items() if any(m[f] for f in ("id", "flags", "align"))}
+    print()
+    print(f"assetID / AHDR flags / ADBG align differing from the twin: {moved or 'none'}")
+    print(f"ADBG checksum differing from the twin: "
+          f"{sum(m['checksum'] for m in meta.values())} of {sum(tot.values())}")
+    if n_missing:
+        print(f"  ! {n_missing} mod archives have no output yet", file=sys.stderr)
+    if args.tsv:
+        path = os.path.abspath(args.tsv)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("mod_rel\tpair\tretail_rel\tclass\tout_size\tretail_size\n")
             for row in detail:
                 fh.write(row + "\n")
         print(f"tsv: {path} ({len(detail)} rows)")
@@ -2483,7 +2676,7 @@ def selftest():
 def verify(recs):
     """Check every converted output against its ledger record and against itself.
 
-    Three checks per archive, each one a way the sweep can be wrong while every
+    Four checks per archive, each one a way the sweep can be wrong while every
     driver message reads "ok":
 
       n_assets  the output indexes exactly the assets the source did. This is not
@@ -2494,6 +2687,13 @@ def verify(recs):
                 source is one (measured: 121/121 and 0/248). A length off that grid
                 is a truncated or partial write that no status line reports.
       HIPB      LegacySave suppresses the chunk. Retail has zero in 121/121.
+      identity  the same (assetID, type, name) multiset as the source - a count
+                survives one asset dropped and another duplicated.
+
+    It also declares, without failing, every convertible-type asset whose output
+    bytes are still the GameCube source's: the driver's passthroughs and the
+    endian-neutral payloads. Whether a converted asset is *right* is not this
+    verb's question - `compare --converted` sets it against the retail twin.
 
     Missing output is reported but is not a failure on its own: before the sweep
     there is nothing to check. "verify passes" means every ledger archive has an
@@ -2504,6 +2704,7 @@ def verify(recs):
 
     n_ok = n_missing = 0
     bad = []
+    unchanged = Counter()
     for rec in sorted(todo, key=lambda r: r["rel"]):
         rel = rec["rel"]
         path = os.path.join(OUTDIR, rel)
@@ -2525,6 +2726,24 @@ def verify(recs):
         if b"HIPB" in data:
             problems.append("HIPB chunk present")
 
+        # Identity, not only count: the same (assetID, type, name) multiset as the
+        # source. A count survives one asset dropped and another duplicated.
+        with open(os.path.join(MOD_ROOT, rel), "rb") as fh:
+            sdata = fh.read()
+        oe, se = parse_ahdr(data), parse_ahdr(sdata)
+        ident = lambda es: Counter((e["id"], e["type"], e["name"]) for e in es)
+        if ident(oe) != ident(se):
+            problems.append("asset identity (id, type, name) differs from the source")
+        # Declared, not failed: an asset of a convertible type whose bytes came out
+        # exactly as the GameCube wrote them was either passed through by the driver
+        # (a class IP lacks or could not round-trip) or is endian-neutral. Nothing
+        # leaves as GameCube bytes without being counted here.
+        src_bytes = {e["id"]: sdata[e["off"]:e["off"] + e["size"]] for e in se}
+        for e in oe:
+            if e["type"] not in UNCONVERTIBLE and e["size"] and \
+                    data[e["off"]:e["off"] + e["size"]] == src_bytes.get(e["id"]):
+                unchanged[e["type"]] += 1
+
         if problems:
             bad.append(rel)
             print(f"  ! {rel}: " + "; ".join(problems))
@@ -2532,6 +2751,9 @@ def verify(recs):
             n_ok += 1
 
     print(f"\nverify: {n_ok} ok, {len(bad)} failed, {n_missing} with no output yet")
+    if unchanged:
+        print(f"  declared: {sum(unchanged.values())} convertible-type assets left with their "
+              f"GameCube bytes - " + ", ".join(f"{t.strip()} {c}" for t, c in unchanged.most_common()))
     if bad:
         return 1
     if n_missing:
@@ -2583,6 +2805,9 @@ def main():
                     help="rwtx: write the transcoded payloads and an index.tsv "
                          "to DIR for the driver's --rwtx (nothing is written "
                          "without it)")
+    ap.add_argument("--converted", action="store_true",
+                    help="compare: set every asset IP converted in out/ against its "
+                         "retail twin (Phase 1/2's semantic check; read-only)")
     ap.add_argument("--oracle", action="store_true",
                     help="rwtx: decode every transcode and its retail twin and report "
                          "the pixel error per target (read-only, slow)")
@@ -2614,7 +2839,7 @@ def main():
         if not recs:
             print("ledger empty - run: hport scan", file=sys.stderr)
             return 2
-        return compare(recs, args)
+        return compare_converted(recs, args) if args.converted else compare(recs, args)
 
     if args.verb == "classify":
         recs = load_ledger()

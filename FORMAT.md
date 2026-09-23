@@ -341,6 +341,41 @@ Two corrections this measurement forced on earlier rows, besides F30's:
   are `0x20` on GameCube and `0x800` on Xbox); `SNDI` is `0` on **both**, so it is not in that
   family despite sharing the code prefix.
 
+## 5e. What Industrial Park converts, checked against the retail twin (F35–F39, measured 2026-09-23)
+
+Phases 1 and 2 were verified structurally only (counts, grids, headers), and the texture
+episode (F23, F33) showed what that misses. The oracle is the same: where the mod did not
+change an asset, IP's conversion of the GameCube version must be **byte-identical** to the retail
+Xbox twin. `python hport.py compare --converted --tsv PATH` sets all **84,416** IP-converted
+assets that have a twin against it. Before this section's fixes **65,696** were identical (77.8%);
+after, **67,825** (80.3%). No pair lost identity: 2,129 moved `swap-only → identical` and 221
+`swap+other → other`. What remains different is overwhelmingly the mod's own content — positions
+and rotations at +20..+40 of SIMP/PLAT/TRIG/PKUP/VIL/MVPT, toll-booth costs doubled (COND +8:
+59/49/119 vs retail 29/24/59, 200 spatulas), new texts.
+
+| # | fact | how it was measured |
+|---|---|---|
+| F35 | **Two Industrial Park serializers wrote fields in GameCube order for Xbox.** The test is "an output word is the byte-reversal of retail's **and** equals the GameCube source unswapped": IP never converted that field. **SFX** `Flags08`/`Flags09` (+8): IP reads and writes them as two bytes, but the engine reads one u16 — retail stores them swapped in 2,008 of 2,008 affected twins. **ATBL** `AnimationEffect.UserDataBytes`: read and written as raw bytes, but the engine reads 4-byte words — 3,999 words in 153 assets left unswapped. Fixed in `patches/industrialpark-xbox-fields.patch`: SFX flags as one u16 in the target endianness; ATBL user data swapped word by word when the endianness changes. Both fixes leave the GameCube round trip byte-exact | `compare --converted` (the `swap-only` class and its offset histogram: SFX `+8 bswap16x2 x2008`, ATBL `+3860/+3908/+3956… bswap32`); the gate's `[twin]` checks on `jf/jf02.HIP`, `jf/jf03.HIP` |
+| F36 | **Some GameCube files store a float little-endian, and IP converted it faithfully into the wrong order.** Here the output word is the correct little-endian conversion of the source, and retail equals the source's *raw* bytes: `00 00 8c 42` is 70.0 written little-endian, which a GameCube reads as a denormal. It affects **ENV** `LoldHeight` (+64, **120 of 120**), **TIMR** `RandomRange` (+12, 68), **SURF** `DamageTimer`/`DamageBounce` (+292/+296, 3). The rule "absurd big-endian (not 0, not 1e-6 < \|x\| < 1e7) and plausible byte-swapped" fires on exactly those instances and on **none of the 2,563** where the normal conversion matches retail. The fix writes the swapped value **only on a little-endian write**: correcting on read broke IP's load-time build test, which rebuilds each asset in the source endianness and demoted all 196 to raw GameCube passthrough (`verify`'s declared list caught it) | `compare --converted`'s `swap-only` rows split by "output == source unswapped" (F35) vs "output == converted source" (F36); the rule checked per field against retail over every instance; the gate's `[twin]` checks on `b1/b101.HIP`, `jf/jf02.HIP`, `rb/rb02.HIP` |
+| F37 | **Asset identity and headers convert exactly; the ADBG checksum does not, and is left alone.** assetID and AHDR flags match the twin everywhere except 13 ids (DYNA 1, ANIM 12 — mod-reassigned); `ADBG.alignment` differs only on FLY 19, CRDT 5, RAW 1, DYNA 6. **`ADBG.checksum` differs on 84,377 of 84,416**, byte-identical payloads included. The output keeps the GameCube checksum (1,571/1,571 in `hb/hb01.HIP`); retail's is a function of *something* — identical payloads share one value, 1,675 of 1,675 — but not of the payload by CRC32, Adler-32 or their byte-swaps. ADBG is the *debug* section. Whether the game reads it is for the emulator | `compare --converted`'s side comparison; candidate hashes tested on `hb/hb01.HIP` |
+| F38 | **What still leaves as GameCube bytes, declared.** `hport verify` now counts every convertible-type asset whose output bytes equal the source's: **96** — `CTOC` 33, `TEXT` 30 and `FLY` 19 (endian-neutral, identical to retail), `PLAT` 3, `ANIM` 3, `SHRP` 2, `PIPT`, `RAW`, `TIMR`, `ALST`, `PARE`, `BSP ` 1 each. They are IP's passthroughs: a class IP lacks (`CTOC`), a round trip IP's build test rejected (`PLAT`, `PARE`, `LKIT`, `ANIM`, `RAW`), or an `EndOfStreamException` (`TIMR`, `SHRP` ×2, `JSP ` ×2). The 47 "generic fallbacks" were described as "passthrough successes, nothing to fix" — byte-identical *to the GameCube source* is the definition of **not converted** | `python hport.py verify` (the `declared:` line); `compare --converted`'s `gc-passthrough` class (47, all of them the driver's `generic`) |
+| F39 | **Cutscenes are a residue family nobody had counted.** `CSN` is 0 of 48 identical and every one differs in size (`hb/hb01.HOP::DB_entry` 600,064 B vs retail 1,847,296); IP re-serializes its header, and what the interior holds is not established. `CTOC:cutscene_toc` (33 archives) is a u32 table whose offsets and sizes point into that platform-sized data, so swapping its words alone would not make it right. Both are recorded, not converted | `compare --converted` (`CSN` all `size`, `CTOC` all `gc-passthrough`); a byte dump of `hb/hb01.HOP::cutscene_toc` against its twin |
+
+**Also measured, and not a converter defect:** `LODT` distances are larger on Xbox (`35.0` vs `70.0`
+in 22 of 22 tables) — platform tuning, a decision for later; `ANIM` differs in 2,784 by one unit in
+quantized values while 10,447 are identical — a separate per-platform export, a bound like F7;
+`SIMP +80` is 0 on GameCube and a constant asset-ID-shaped value on Xbox — platform data, a
+question for the emulator; `TEXT +28` (2) is a false positive of the swap test, mirror-image text.
+
+**The mod is data only** (`mod.json`: `DOLPatches`, `GeckoCodes`, `ArCodes`, `IpsPatchBase64` all
+empty), so its 134 archives with no retail counterpart are reached by data, not code — the port
+does not depend on carrying code changes. Outside the 248 archives: `sb.ini` differs from retail
+by one line (`Menu12`, the dream menu); the mod ships GameCube Bink video (`fmv/*.bik`, six of them
+520-byte stubs that disable a video, and one new, `tak.bik`) where the Xbox plays `.xmv`; `mn-pal/`
+is PAL-only; retail has `plat.HIP`, `b2/b201.HOP`, `b3/b301.*` and `sp/sp{pa,sb,sc}.HIP` that the mod
+does not ship. `boot.HIP`'s 10 layers against retail's 15 come from the mod's own source, not
+from IP. Phase 5 decides what the package does with each.
+
 ## 6. `.HIP` and `.HOP` are INDEPENDENT archives
 
 | # | fact | how it was measured |
@@ -392,7 +427,7 @@ an empty asset, not an external pointer. This reads every archive (~3.2 GB), so 
 is deliberately **not** part of `--selftest`.
 
 **Numbering.** `F`-numbers belong to this file and form a single contiguous series,
-**F1–F34** — every number means exactly one thing. `PLAN.md`'s conversion and tooling
+**F1–F39** — every number means exactly one thing. `PLAN.md`'s conversion and tooling
 facts use a separate **`P`** series (P1–P6), so the two documents can be cited side by
 side without ambiguity. `hport.py:29` used to read `"SNDS added in F12"`, a fact
 number that never existed; the SNDS fact is part of **F9** and the citation has been

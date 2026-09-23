@@ -12,9 +12,13 @@ is not a build system — it is a conversion pipeline with state: 248 HIPA archi
 **Phase 0 complete.** Parser validated, state ledger built, residue reconciled
 against an independent reading of the Industrial Park sources.
 
-**Phase 1 complete — the gate passes.** The driver (`driver/`, built by `build.sh`)
-retargets GameCube archives to Xbox: the container header, plus the new endianness for the
-types Industrial Park has classes for. `gate_phase1.py` asserts per archive that the
+**Phase 1 complete — the gate passes; reviewed against retail on 2026-09-23.** The driver
+(`driver/`, built by `build.sh`) retargets GameCube archives to Xbox: the container header, plus
+the new endianness for the types Industrial Park has classes for. Checked against the retail
+twin (`hport compare --converted`), 80.3% of the 84,416 converted assets that have one come out
+byte-identical, and the rest is overwhelmingly the mod's own content. The review found and
+fixed five fields IP wrote in the wrong byte order (SFX, ATBL, ENV, TIMR, SURF — 2,350 assets,
+`FORMAT.md` F35–F36), and the gate now asserts each against its twin. `gate_phase1.py` asserts per archive that the
 output's asset count equals the input's, that `PLAT` reads `XB`/`Xbox`, that `PFLG` is
 `0x022A002E`, and that `PCNT` equals the parse. Over all 248 mod archives it reconciles
 the two independent readings of the residue — occurrences counted once per archive, so a
@@ -41,12 +45,13 @@ pairs are **already byte-identical to what retail ships**, so substituting them 
 substituting the rest would overwrite the mod's own content with retail. The driver's total
 measures the problem, not progress against it.
 
-**The 47 "generic fallbacks" are not failures** (corrected 2026-09-22). This paragraph used to
-describe them as assets that "fail Industrial Park's own byte round-trip and fall back to raw
-passthrough". All 47 are byte-identical through the converter — passthrough *successes* that
-Industrial Park classes as unconvertible — and 42 of them raise no exception at all. The figure
-was 183 until the renderer stand-in stopped leaving every Dyna constructor null: 136 of those
-were one gap in `InitRendererGeometry`, not a real incompatibility.
+**The 47 "generic fallbacks" are unconverted GameCube bytes, declared** (corrected twice). They
+were once called round-trip failures, then — on 2026-09-22 — "passthrough successes, nothing to
+fix", because they come out byte-identical to the source. Byte-identical *to the GameCube
+source* is the definition of not converted: `CTOC:cutscene_toc` (33 archives) has no IP class,
+and the rest are round trips IP's build test rejected or `EndOfStreamException`s. `hport verify`
+now declares every such asset (`FORMAT.md` F38). The figure was 183 until the renderer stand-in
+stopped leaving every Dyna constructor null.
 
 **Phase 2 complete — the sweep has run.** All 248 archives converted, zero failed: 1.309 GiB
 of GameCube input became 1.316 GiB of output (**1.006×**, +7.8 MiB — the earlier "~1.55 GiB,
@@ -171,6 +176,7 @@ python hport.py convert --all --residue-only    # classify all 248, write no out
 python hport.py convert --all --timeout 900     # the full sweep (Phase 2)
 python hport.py verify                          # re-parse every output in out/
 python hport.py compare                         # mod payload vs retail twin (Phase 3)
+python hport.py compare --converted             # every IP-converted asset vs retail twin (Phase 1/2)
 python hport.py classify                        # what each residue payload IS (Phase 3)
 python hport.py classify --tsv tmp/classify.tsv # ...with the per-occurrence detail
 python hport.py rwtx --emit tmp/rwtx            # transcode the textures (Phase 3.1)
@@ -207,8 +213,9 @@ bash build.sh
 ```
 
 The pin and its two submodules are recorded in `build.sh`'s header. `build.sh` applies
-`patches/industrialpark-headless.patch` (idempotently) before compiling; the vendor tree
-is expected to be dirty afterwards, and only the patch is versioned.
+every `patches/*.patch` (idempotently) before compiling — the headless patch, and the
+xbox-fields patch that corrects five fields IP wrote in the wrong byte order for Xbox; the
+vendor tree is expected to be dirty afterwards, and only the patches are versioned.
 
 Requires Python 3 and the two input trees below. No packages beyond the standard
 library.

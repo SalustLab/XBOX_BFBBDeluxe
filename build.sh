@@ -28,7 +28,6 @@ CSC="${BFBB_CSC:-C:/Program Files/dotnet/sdk/10.0.301/Roslyn/bincore/csc.exe}"
 REFASM="${BFBB_REFASM:-C:/Program Files (x86)/Reference Assemblies/Microsoft/Framework/.NETFramework/v4.8}"
 OUT="$REPO/build"
 OBJ="$OUT/obj"
-PATCH="$REPO/patches/industrialpark-headless.patch"
 
 die() { echo "build: $*" >&2; exit 1; }
 
@@ -37,16 +36,22 @@ die() { echo "build: $*" >&2; exit 1; }
 [ -d "$VENDOR" ] || die "vendor checkout not found: $VENDOR (set BFBB_VENDOR)"
 [ -d "$VENDOR/packages" ] || die "packages not restored - run: nuget restore $VENDOR/IndustrialPark.sln"
 
-# --- patch --------------------------------------------------------------------
-# Applied to the vendor tree, which is expected to be dirty afterwards.
-if git -C "$VENDOR" apply --reverse --check "$PATCH" 2>/dev/null; then
-    echo "patch: already applied"
-elif git -C "$VENDOR" apply --check "$PATCH" 2>/dev/null; then
-    git -C "$VENDOR" apply "$PATCH"
-    echo "patch: applied"
-else
-    die "cannot apply $PATCH - vendor tree modified? (git -C $VENDOR status)"
-fi
+# --- patches ------------------------------------------------------------------
+# Applied to the vendor tree, which is expected to be dirty afterwards, in name order:
+#   industrialpark-headless.patch     - no dialogs, no MainForm (Phase 1)
+#   industrialpark-xbox-fields.patch  - fields IP wrote in the wrong byte order for Xbox,
+#                                       each measured against the retail twin (FORMAT.md F35-F36)
+for PATCH in "$REPO"/patches/*.patch; do
+    name="$(basename "$PATCH")"
+    if git -C "$VENDOR" apply --reverse --check "$PATCH" 2>/dev/null; then
+        echo "patch: $name already applied"
+    elif git -C "$VENDOR" apply --check "$PATCH" 2>/dev/null; then
+        git -C "$VENDOR" apply "$PATCH"
+        echo "patch: $name applied"
+    else
+        die "cannot apply $PATCH - vendor tree modified? (git -C $VENDOR status)"
+    fi
+done
 
 mkdir -p "$OUT" "$OBJ"
 

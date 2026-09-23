@@ -1,0 +1,150 @@
+diff --git a/IndustrialPark/Assets/Binary/AssetATBL.cs b/IndustrialPark/Assets/Binary/AssetATBL.cs
+index 20f8880..c88d9c0 100644
+--- a/IndustrialPark/Assets/Binary/AssetATBL.cs
++++ b/IndustrialPark/Assets/Binary/AssetATBL.cs
+@@ -404,6 +404,21 @@ namespace IndustrialPark
+             UserDataBytes = new byte[0];
+         }
+ 
++        // Xbox port: the engine reads user data as 4-byte words - 3,999 of them measured left in
++        // GameCube order against retail (FORMAT.md F35) - so it is swapped word by word when the
++        // target endianness differs from the one it was read in. Null for a new effect.
++        private Endianness? userDataEndianness;
++
++        private byte[] UserDataFor(Endianness target)
++        {
++            if (userDataEndianness == null || userDataEndianness == target || UserDataBytes.Length % 4 != 0)
++                return UserDataBytes;
++            var swapped = (byte[])UserDataBytes.Clone();
++            for (int i = 0; i < swapped.Length; i += 4)
++                Array.Reverse(swapped, i, 4);
++            return swapped;
++        }
++
+         public AnimationEffect(EndianBinaryReader reader, Game game) : this(game)
+         {
+             StateID = reader.ReadUInt32();
+@@ -415,6 +430,7 @@ namespace IndustrialPark
+                 EffectType_BFBB = reader.ReadInt32();
+                 int userDataSize = reader.ReadInt32();
+                 UserDataBytes = reader.ReadBytes(userDataSize);
++                userDataEndianness = reader.endianness;
+             }
+             else
+             {
+@@ -438,7 +454,7 @@ namespace IndustrialPark
+                 writer.Write(Flags_BFBB.FlagValueInt);
+                 writer.Write(EffectType_BFBB);
+                 writer.Write(UserDataBytes.Length);
+-                writer.Write(UserDataBytes);
++                writer.Write(UserDataFor(writer.endianness));
+             }
+             else
+             {
+diff --git a/IndustrialPark/Assets/ObjectAssets/AssetENV.cs b/IndustrialPark/Assets/ObjectAssets/AssetENV.cs
+index f1e3d06..3de925a 100644
+--- a/IndustrialPark/Assets/ObjectAssets/AssetENV.cs
++++ b/IndustrialPark/Assets/ObjectAssets/AssetENV.cs
+@@ -113,7 +113,7 @@ namespace IndustrialPark
+             writer.Write(BSP_Collision_SurfaceMapper);
+             writer.Write(BSP_FX_SurfaceMapper);
+             if (game != Game.Scooby)
+-                writer.Write(LoldHeight);
++                writer.WriteSingleAsWritten(LoldHeight);
+             if (game >= Game.Incredibles)
+             {
+                 writer.Write(MinBounds_X);
+diff --git a/IndustrialPark/Assets/ObjectAssets/AssetSURF.cs b/IndustrialPark/Assets/ObjectAssets/AssetSURF.cs
+index fa7324f..2dc447c 100644
+--- a/IndustrialPark/Assets/ObjectAssets/AssetSURF.cs
++++ b/IndustrialPark/Assets/ObjectAssets/AssetSURF.cs
+@@ -620,8 +620,8 @@ namespace IndustrialPark
+                 writer.Write(OutOfBoundsDelay);
+                 writer.Write(WalljumpScaleXZ);
+                 writer.Write(WalljumpScaleY);
+-                writer.Write(DamageTimer);
+-                writer.Write(DamageBounce);
++                writer.WriteSingleAsWritten(DamageTimer);
++                writer.WriteSingleAsWritten(DamageBounce);
+                 if (game >= Game.Incredibles)
+                 {
+                     writer.Write(ImpactSound);
+diff --git a/IndustrialPark/Assets/ObjectAssets/AssetTIMR.cs b/IndustrialPark/Assets/ObjectAssets/AssetTIMR.cs
+index 892da65..f4db252 100644
+--- a/IndustrialPark/Assets/ObjectAssets/AssetTIMR.cs
++++ b/IndustrialPark/Assets/ObjectAssets/AssetTIMR.cs
+@@ -38,7 +38,7 @@ namespace IndustrialPark
+             writer.Write(Time);
+ 
+             if (game != Game.Scooby)
+-                writer.Write(RandomRange);
++                writer.WriteSingleAsWritten(RandomRange);
+             SerializeLinks(writer);
+ 
+ 
+diff --git a/IndustrialPark/Assets/ObjectAssets/ClickableAssets/AssetSFX.cs b/IndustrialPark/Assets/ObjectAssets/ClickableAssets/AssetSFX.cs
+index 1ccd1f9..adad1b2 100644
+--- a/IndustrialPark/Assets/ObjectAssets/ClickableAssets/AssetSFX.cs
++++ b/IndustrialPark/Assets/ObjectAssets/ClickableAssets/AssetSFX.cs
+@@ -123,8 +123,12 @@ namespace IndustrialPark
+             {
+                 reader.BaseStream.Position = baseHeaderEndPosition;
+ 
+-                Flags08.FlagValueByte = reader.ReadByte();
+-                Flags09.FlagValueByte = reader.ReadByte();
++                // Xbox port: the engine reads these two flag bytes as one u16. Retail Xbox
++                // stores them swapped against GameCube in 2,008 of 2,008 twins (FORMAT.md
++                // F35), so they follow the target endianness as a pair, not byte by byte.
++                ushort flags = reader.ReadUInt16();
++                Flags08.FlagValueByte = (byte)(flags >> 8);
++                Flags09.FlagValueByte = (byte)flags;
+                 Frequency = reader.ReadInt16();
+                 MinFrequency = reader.ReadSingle();
+                 Sound = reader.ReadUInt32();
+@@ -145,8 +149,7 @@ namespace IndustrialPark
+         public override void Serialize(EndianBinaryWriter writer)
+         {
+             base.Serialize(writer);
+-            writer.Write(Flags08.FlagValueByte);
+-            writer.Write(Flags09.FlagValueByte);
++            writer.Write((ushort)((Flags08.FlagValueByte << 8) | Flags09.FlagValueByte));
+             writer.Write(Frequency);
+             writer.Write(MinFrequency);
+             writer.Write(Sound);
+diff --git a/IndustrialPark/Other/Endianness.cs b/IndustrialPark/Other/Endianness.cs
+index 062164d..3f3b8e9 100644
+--- a/IndustrialPark/Other/Endianness.cs
++++ b/IndustrialPark/Other/Endianness.cs
+@@ -101,6 +101,32 @@ namespace IndustrialPark
+             this.endianness = endianness;
+         }
+ 
++        // Xbox port (patches/industrialpark-xbox-fields.patch): some GameCube files store a
++        // float little-endian. Read big-endian, such a value is absurd while its byte-swap is
++        // plausible; on ENV LoldHeight, TIMR RandomRange and SURF DamageTimer/DamageBounce that
++        // test selects exactly the instances whose raw bytes equal the retail Xbox twin, and
++        // none of the 2,563 it must leave alone (FORMAT.md F36). Only a little-endian write
++        // corrects it: the GameCube round trip stays byte-exact, which IP's load-time build
++        // test requires - correcting on read made it demote 196 assets to raw passthrough.
++        public void WriteSingleAsWritten(float value)
++        {
++            if (endianness == Endianness.Little && !Plausible(value))
++            {
++                byte[] b = BitConverter.GetBytes(value);
++                Array.Reverse(b);
++                float swapped = BitConverter.ToSingle(b, 0);
++                if (Plausible(swapped))
++                {
++                    Write(swapped);
++                    return;
++                }
++            }
++            Write(value);
++        }
++
++        private static bool Plausible(float v) =>
++            v == 0f || (!float.IsNaN(v) && !float.IsInfinity(v) && Math.Abs(v) > 1e-6f && Math.Abs(v) < 1e7f);
++
+         public byte[] ToArray() => ((MemoryStream)BaseStream).ToArray();
+ 
+         public override void Write(float f)

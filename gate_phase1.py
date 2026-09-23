@@ -35,6 +35,8 @@ GATE_OUT = os.path.join(hport.WORKDIR, "tmp", "gate")
 #   b109.HOP  - heaviest residue: 203 of 347 assets
 #   boot.HIP  - self-contained, no companion .HOP
 #   spsc.HOP  - one of the 4 FORMAT.md section 6 wrongly called "split"
+#   jf02, jf03, b101, rb02 - carry every type whose Xbox field order IP got wrong
+#               (FORMAT.md F35-F36): SFX and TIMR, ATBL, ENV, SURF, each with a twin
 #   plus one zero-residue archive, selected from the ledger below.
 SAMPLE = [
     "ex/ex21.HIP",
@@ -44,7 +46,16 @@ SAMPLE = [
     "b1/b109.HOP",
     "boot.HIP",
     "sp/spsc.HOP",
+    "jf/jf02.HIP",
+    "jf/jf03.HIP",
+    "b1/b101.HIP",
+    "rb/rb02.HIP",
 ]
+
+# Types whose conversion is checked against the retail twin field by field. Each was
+# measured wrong before patches/industrialpark-xbox-fields.patch: a word of the output
+# that is the byte-reversal of retail's is a field left in the wrong order.
+TWIN_CHECKED = ("SFX ", "ATBL", "ENV ", "TIMR", "SURF")
 
 XBOX_PFLG = 0x022A002E
 XBOX_PLAT = ["XB", "Xbox"]
@@ -228,6 +239,60 @@ def check_residue(rels, base, per_archive, log, label="sample"):
     return parser_distinct, parser_occurrences, runtime_distinct, unlisted
 
 
+def check_twins(rels, outdir):
+    """Phase 1's semantic check on the sample: IP's output against the retail twin.
+
+    For every converted asset of a TWIN_CHECKED type that retail also ships, no
+    word may be a byte-swap of the twin's - that is a field IP wrote in the wrong
+    order, and no asset may still be the GameCube bytes (hport.classify_converted, the
+    rule `compare --converted` reports). Other
+    differences are content: the mod moved objects and repriced toll booths.
+    """
+    base_of = {}
+    for r in hport.recs.values():
+        if r["tree"] == "base" and hport.is_valid(r):
+            for a in r["assets"]:
+                base_of.setdefault(a, set()).add(r["rel"])
+    cache = {}
+
+    def payloads(root, rel):
+        if (root, rel) not in cache:
+            with open(os.path.join(root, rel), "rb") as fh:
+                d = fh.read()
+            got = {}
+            for e in hport.parse_ahdr(d):
+                got.setdefault(f"{e['type']}:{e['name']}", d[e["off"]:e["off"] + e["size"]])
+            cache[(root, rel)] = got
+        return cache[(root, rel)]
+
+    n, bad = {}, {}
+    for rel in rels:
+        out = payloads(outdir, rel)
+        src = payloads(hport.MOD_ROOT, rel)
+        for key, ob in out.items():
+            t = key.split(":", 1)[0]
+            if t not in TWIN_CHECKED or key not in base_of:
+                continue
+            rr = rel if rel in base_of[key] else sorted(base_of[key])[0]
+            rb = payloads(hport.GAME_ROOT, rr).get(key)
+            if rb is None:
+                continue
+            n[t] = n.get(t, 0) + 1
+            cls, swapped = hport.classify_converted(ob, src.get(key), rb)
+            # A passthrough has no swapped word *relative to itself* - every multi-byte
+            # field of these types is simply still GameCube-ordered. It counts: an early
+            # version of the xbox-fields patch made IP's load-time build test demote 196
+            # assets to exactly that, and a swap-only test passed them.
+            if swapped or cls == "gc-passthrough":
+                bad.setdefault(t, []).append(key)
+    for t in TWIN_CHECKED:
+        offenders = bad.get(t, [])
+        check(f"[twin] {t.strip()}: no field left in the wrong byte order vs retail",
+              n.get(t) and not offenders,
+              f"{len(offenders)} of {n.get(t, 0)} twinned assets, e.g. {offenders[:2]}"
+              if offenders or not n.get(t) else f"{n[t]} twinned assets")
+
+
 def check_corrupt():
     """Section 8 item 6: a deliberately corrupted archive fails with a reason, and
     does not hang. Runs the driver directly - a corrupt file has no place in the
@@ -296,6 +361,7 @@ def main():
     print("=== checks (section 8) ===")
     check_conversion(sample, GATE_OUT)
     check_residue(sample, base, per_archive, sample_log, label="sample")
+    check_twins(sample, GATE_OUT)
     check_corrupt()
     check_scan_idempotent()
 
