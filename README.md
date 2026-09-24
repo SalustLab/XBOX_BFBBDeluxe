@@ -225,6 +225,14 @@ reads. All ten now convert; the leftovers leave as zeros and the extra row is ke
 decisions). On the way, 64 shrapnel gravity floats stored little-endian in `db05` were found and
 fixed. `verify` declares **53**, every one endian-neutral; the gate passes **98/98**.
 
+**Phase 5 — packaged (2026-09-24; `PLAN.md` P7).** `hport package` refuses unless `verify`
+passes, then writes `package/`: retail Xbox with the mod laid over it, as the mod lies over the
+GameCube disc — **275 files, 2.504 GiB** (244 converted archives, 30 retail files such as
+`default.xbe`, `plat.HIP` and the videos, and the mod's `sb.ini`, retail's plus one menu line).
+`manifest.json` records every file's source and SHA-1, and the 20 left out with their reasons:
+the mod's Bink video, the PAL-only menus the USA build never loads, four empty files and a stray
+note. The mod's videos are next — no tool writes the Xbox's XMV, so the port will write its own.
+
 ## Layout
 
 Four artifacts, in layers. Each layer has exactly one job.
@@ -234,9 +242,9 @@ Four artifacts, in layers. Each layer has exactly one job.
 | `FORMAT.md` | L0 | Byte-level truth about the `HIP`/`HOP` format. Every fact carries how it was measured. |
 | `ledger.jsonl` | L1/L2 | The only durable state store — 373 records, one JSON object per line. Nothing else holds state. |
 | `PLAN.md` | spec | The executable plan: context, measured facts, phases 0–5, risks. |
-| `hport.py` | driver | The tool. `scan`, `report`, `residual`, `--selftest` (Phase 0), `convert` (Phase 1), `verify`, `rwtx` (Phase 3.1), `sound` (Phase 3.2), `geom` (Phase 3 items 1 and 3) and `csn` (item 2) — each with `--emit` to write and `--oracle` to check, `sound`, `geom` and `csn` read-only measurements without them — and the read-only Phase 3 verbs `compare`, `classify` and `jsp`. |
+| `hport.py` | driver | The tool. `scan`, `report`, `residual`, `--selftest` (Phase 0), `convert` (Phase 1), `verify`, `rwtx` (Phase 3.1), `sound` (Phase 3.2), `geom` (Phase 3 items 1 and 3), `csn` (item 2) and `package` (Phase 5) — each with `--emit` to write and `--oracle` to check, `sound`, `geom` and `csn` read-only measurements without them — and the read-only Phase 3 verbs `compare`, `classify` and `jsp`. |
 
-`package` is named in the verb list but not yet implemented — that is Phase 5. `verify` was
+`package` writes the merged tree (Phase 5): retail Xbox with the mod laid over it. `verify` was
 Phase 4's verb and is implemented early, because the Phase 2 sweep is unverifiable without
 it: `gate_phase1.py` re-parses the sample only, and `convert-log.jsonl` is a claim the driver
 makes about itself.
@@ -263,7 +271,9 @@ python hport.py convert --all --rwtx tmp/rwtx   # ...and sweep them into out/
 python hport.py rwtx --oracle                   # decode every transcode against its retail twin
 python hport.py sound --emit tmp/sound --oracle # transcode the sound and check it (Phase 3.2)
 python hport.py geom --emit tmp/geom --oracle   # re-encode native geometry and check it
-python hport.py convert --all --rwtx tmp/rwtx --sound tmp/sound --geom tmp/geom   # sweep all three into out/
+python hport.py csn --emit tmp/csn --oracle     # convert the cutscenes and check them
+python hport.py convert --all --rwtx tmp/rwtx --sound tmp/sound --geom tmp/geom --csn tmp/csn   # sweep all four into out/
+python hport.py package                         # the merged tree in package/, with manifest.json (Phase 5)
 
 python gate_phase1.py         # the Phase 1 gate (--fast skips the 248-archive sweep)
 bash build.sh                 # build IndustrialPark and the driver
@@ -342,8 +352,12 @@ them up separately — git is not a substitute for a backup here.
   The emitted buffers stay under retail's largest, but whether the Xbox engine accepts another
   grid is for the run; so are the 20 JDelta models whose scattered values differ from retail's
   (F62).
-- **Size.** `out/` is 2.480 GiB against retail's 1.727 — the sound as PCM (cutscenes included)
-  is most of the difference. What free space the target HDD has is not established.
+- **Size.** The package is 2.504 GiB against retail's 1.727 — the sound as PCM (cutscenes
+  included) is most of the difference. The HDD has room for it (the user, 2026-09-24); whether
+  the game runs well at that size is for the run.
+- **Video is retail's.** The mod's own videos (shorter logos, its demo, a Tak promo, stubs that
+  disable five intros) are GameCube Bink, and nothing writes the Xbox's XMV but Microsoft's
+  XDK tool. The package keeps retail's `.xmv` until our own XMV writer exists (`PLAN.md` P7).
 - **Native geometry is re-encoded but has never been drawn** (`FORMAT.md` §5j). Checked value
   for value, header and winding against source and retail, but three choices only the run can
   confirm: texture flag `0x10000` kept as the mod set it on every native texture (retail's twins

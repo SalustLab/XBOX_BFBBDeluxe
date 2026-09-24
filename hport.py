@@ -6,10 +6,10 @@ Full system: PLAN.md.  Format facts and how they were measured: FORMAT.md.
 Durable state: ledger.jsonl (L1/L2). No other file stores state; convert-log.jsonl
 is a derived cache - losing it costs time, not truth.
 
-Verbs: scan | convert | residual | verify | compare | classify | rwtx | sound
+Verbs: scan | convert | residual | verify | compare | classify | rwtx | sound | csn
        | jsp | geom | package | report
 Implemented: scan | report | residual | convert | verify | compare | classify
-             | rwtx | sound | jsp | geom | --selftest
+             | rwtx | sound | jsp | geom | csn | package | --selftest
 Phases: 0 = scan/report/selftest, 1 = convert, 3 = compare + classify + jsp (all
         measure-only) and rwtx, sound, geom (measure-only unless --emit), 4 = verify
         (done early - the Phase 2 sweep is unverifiable without it), 5 = package
@@ -20,6 +20,7 @@ import hashlib
 import json
 import math
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -41,6 +42,11 @@ DRIVER = os.path.join(WORKDIR, "build", "bfbbconvert.exe")
 
 # Directories under GAME_ROOT that do not belong to the game (never scan/package).
 NOT_GAME = {"Battle for Bikini Bottom DELUXE [1.0.3]", "BFBB-DELUXE-Xbox-Port"}
+# Files under GAME_ROOT that do not belong to the game either (package lists them as excluded).
+NOT_GAME_FILES = {"CLAUDE.md"}
+
+# Phase 5: the merged tree `hport package` writes, never under an input tree.
+PACKAGE_DIR = os.path.join(WORKDIR, "package")
 
 # FORMAT.md F9 - Industrial Park, ArchiveEditorFunctions.GetUnconvertableAssets().
 # WARNING: several type codes carry a trailing space (FORMAT.md F11).
@@ -6233,6 +6239,21 @@ def selftest():
           f"{got[1:4] if got else None} (retail {want[1:4] if want else None}), row ids in retail's order")
     bad += 0 if ok else 1
 
+    # Phase 5 (PLAN P7): the merged tree is retail with the mod laid over it, as the mod
+    # lies over the GameCube disc - converted archives from out/, the mod's sb.ini, and
+    # everything the mod does not ship left retail's; its Bink video and mn-pal/ are
+    # excluded with a reason, never dropped silently. Read-only: paths, not bytes.
+    plan, excluded = package_plan()
+    src = lambda rel: plan.get(rel, (None,))[0]
+    why = dict(excluded)
+    ok = (src("default.xbe") == src("plat.HIP") == src("b2/b201.HOP") == src("fmv/Intro.xmv") == "retail"
+          and src("sb.ini") == "mod" and src("boot.HIP") == src("b1/b101.HOP") == "converted"
+          and "fmv/tak.bik" in why and "mn-pal/mnu3.HIP" in why and "CLAUDE.md" in why
+          and not any(r.startswith("mn-pal/") or r.endswith(".bik") for r in plan))
+    print(f"  [{'ok' if ok else 'FAIL'}] package plan: {len(plan)} files "
+          f"({dict(Counter(s for s, _ in plan.values()))}), {len(excluded)} excluded")
+    bad += 0 if ok else 1
+
     print("\nSELFTEST " + ("OK" if not bad else f"FAILED ({bad})"))
     return 1 if bad else 0
 
@@ -6437,6 +6458,139 @@ def verify(recs):
     return 0
 
 
+# ------------------------------------------------------------------ package
+# Phase 5. The merged tree is retail Xbox with the mod laid over it, exactly as the mod
+# lies over the GameCube disc (PLAN P7): a file the mod ships replaces retail's, and
+# one it does not ship stays retail's (plat.HIP, b2/b201.HOP, default.xbe, the .xmv).
+
+# The mod's files the package leaves out, each with the reason the manifest records.
+NOT_PACKAGED = (
+    (lambda rel: rel.startswith("mn-pal/"),
+     "PAL-only menus: the USA xbe builds archive paths from a scene id and never names "
+     "mn-pal (the user's decision, 2026-09-24)"),
+    (lambda rel: rel.lower().endswith(".bik"),
+     "GameCube Bink video: the Xbox plays .xmv, and no tool writes one yet - retail's .xmv "
+     "stays until the XMV writer ports the mod's (the user's decision, 2026-09-24)"),
+)
+
+# FATX, the Xbox HDD's file system: a name is at most 42 characters from this set.
+FATX_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+                 "!#$%&'()-.@[]^_`{}~ ")
+
+
+def package_plan():
+    """({rel: (source, path)}, [(rel, reason)]) - what `package` would copy, read-only.
+
+    source is `retail` (GAME_ROOT), `mod` (MOD_ROOT, copied as is: sb.ini is retail's
+    plus the mod's one Menu12 line) or `converted` (OUTDIR - every archive the mod
+    ships). Nothing is dropped silently: every file of either tree is in the plan or
+    in the excluded list with its reason. Raises ValueError on a name the Xbox cannot
+    hold - FATX is case-insensitive and 42 characters long."""
+    def walk(root, skip=()):
+        for dp, dn, fs in os.walk(root):
+            dn[:] = [d for d in dn if not (dp == root and d in skip)]
+            for f in fs:
+                p = os.path.join(dp, f)
+                yield os.path.relpath(p, root).replace(os.sep, "/"), p
+
+    plan, excluded = {}, []
+    for rel, p in walk(GAME_ROOT, NOT_GAME):
+        if rel in NOT_GAME_FILES:
+            excluded.append((rel, "not game data"))
+        else:
+            plan[rel] = ("retail", p)
+    spelled = {rel.lower(): rel for rel in plan}
+    for rel, p in walk(MOD_ROOT):
+        reason = next((why for match, why in NOT_PACKAGED if match(rel)), None)
+        if reason is None and os.path.getsize(p) == 0:
+            reason = "zero-byte junk from the author's working folders (is_valid)"
+        if reason:
+            excluded.append((rel, reason))
+            continue
+        if spelled.get(rel.lower(), rel) != rel:
+            raise ValueError(f"{rel}: retail spells it {spelled[rel.lower()]}, and FATX "
+                             f"is case-insensitive")
+        plan[rel] = (("converted", os.path.join(OUTDIR, rel)) if rel.lower().endswith(ARCHIVE_EXT)
+                     else ("mod", p))
+    for rel in plan:
+        for part in rel.split("/"):
+            if len(part) > 42 or not set(part) <= FATX_CHARS:
+                raise ValueError(f"{rel}: '{part}' is not a FATX name (42 characters of "
+                                 f"letters, digits and !#$%&'()-.@[]^_`{{}}~ space)")
+    return plan, sorted(excluded)
+
+
+def package(recs):
+    """`package`: write the merged tree to PACKAGE_DIR, and manifest.json beside it.
+
+    Refuses unless `verify` passes - a package is the sweep's artifact, and verify is
+    what says the sweep is whole - and unless the converted archives are exactly the
+    ledger's valid mod archives the plan keeps. Rebuilt from scratch each run; a
+    PACKAGE_DIR without our manifest.json is not ours to delete, so it refuses."""
+    try:
+        plan, excluded = package_plan()
+    except ValueError as ex:
+        print(f"package: {ex}", file=sys.stderr)
+        return 2
+    dropped = {rel for rel, _ in excluded}
+    want = {r["rel"] for r in recs.values()
+            if r["tree"] == "mod" and is_valid(r) and r["rel"] not in dropped}
+    got = {rel for rel, (source, _) in plan.items() if source == "converted"}
+    if want != got:
+        print(f"package: converted archives differ from the ledger - only in the plan "
+              f"{sorted(got - want)[:5]}, only in the ledger {sorted(want - got)[:5]}",
+              file=sys.stderr)
+        return 2
+    rc = verify(recs)
+    if rc:
+        print(f"package: verify exited {rc} - nothing packaged", file=sys.stderr)
+        return rc
+
+    manifest_path = os.path.join(PACKAGE_DIR, "manifest.json")
+    if os.path.exists(PACKAGE_DIR):
+        if not os.path.exists(manifest_path):
+            print(f"package: {PACKAGE_DIR} exists without a manifest.json - not ours, "
+                  f"refusing to replace it", file=sys.stderr)
+            return 2
+        shutil.rmtree(PACKAGE_DIR)
+
+    files, by_source = [], Counter()
+    t0 = time.time()
+    for rel in sorted(plan):
+        source, src = plan[rel]
+        dst = os.path.join(PACKAGE_DIR, *rel.split("/"))
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        h, size = hashlib.sha1(), 0
+        with open(src, "rb") as fi, open(dst, "wb") as fo:
+            for chunk in iter(lambda: fi.read(1 << 20), b""):
+                h.update(chunk)
+                fo.write(chunk)
+                size += len(chunk)
+        files.append({"rel": rel, "source": source, "size": size, "sha1": h.hexdigest()})
+        by_source[source] += size
+    total = sum(by_source.values())
+    # Every retail game file is in the plan under its own rel - as itself or replaced.
+    retail_bytes = sum(os.path.getsize(os.path.join(GAME_ROOT, rel)) for rel in plan
+                       if os.path.exists(os.path.join(GAME_ROOT, rel)))
+    with open(manifest_path, "w", encoding="utf-8") as fh:
+        json.dump({"retail_root": GAME_ROOT, "mod_root": MOD_ROOT, "total_bytes": total,
+                   "bytes_by_source": dict(by_source),
+                   "files": files,
+                   "excluded": [{"rel": rel, "reason": why} for rel, why in excluded]},
+                  fh, indent=1)
+
+    gib = lambda n: f"{n / 2**30:.3f} GiB"
+    print(f"\npackage: {len(files)} files, {gib(total)} ({total:,} B) in {time.time() - t0:.0f} s "
+          f"-> {PACKAGE_DIR}")
+    for source, n in by_source.most_common():
+        print(f"  {source:10} {sum(f['source'] == source for f in files):>4} files  {gib(n)}")
+    print(f"  retail's own tree (the same files): {gib(retail_bytes)}")
+    print(f"  excluded {len(excluded)}:")
+    for why, n in Counter(why for _, why in excluded).most_common():
+        print(f"    {n:>3}  {why}")
+    return 0
+
+
 # --------------------------------------------------------------------- main
 
 
@@ -6462,7 +6616,8 @@ def main():
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("verb", nargs="?", default="report",
                     choices=["scan", "convert", "report", "residual", "verify",
-                             "compare", "classify", "rwtx", "sound", "jsp", "geom", "csn"])
+                             "compare", "classify", "rwtx", "sound", "jsp", "geom", "csn",
+                             "package"])
     ap.add_argument("--selftest", action="store_true", help="validate the parser (Phase 0)")
     ap.add_argument("--force", action="store_true", help="redo even when unchanged")
     ap.add_argument("--archive", action="append", default=[], metavar="REL",
@@ -6528,6 +6683,7 @@ def main():
         "csn": lambda: csn_verb(recs, args),
         "report": lambda: view_report(recs) or 0,
         "residual": lambda: view_residual(recs) or 0,
+        "package": lambda: package(recs),
     }
     return verbs[args.verb]()
 

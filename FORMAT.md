@@ -394,7 +394,13 @@ by one line (`Menu12`, the dream menu); the mod ships GameCube Bink video (`fmv/
 520-byte stubs that disable a video, and one new, `tak.bik`) where the Xbox plays `.xmv`; `mn-pal/`
 is PAL-only; retail has `plat.HIP`, `b2/b201.HOP`, `b3/b301.*` and `sp/sp{pa,sb,sc}.HIP` that the mod
 does not ship. `boot.HIP`'s 10 layers against retail's 15 come from the mod's own source, not
-from IP. Phase 5 decides what the package does with each.
+from IP. Phase 5 decided what the package does with each (`PLAN.md` P7, 2026-09-24): `sb.ini` is
+retail Xbox's byte for byte but that line, and ships as is; the retail-only files stay retail's;
+`mn-pal/` and the Bink video are excluded — the mod's videos are its own content (HILogo and
+NickLogo 5 s where retail's run 29 and 15, demo1 133 s against 386, a 60 s `tak.bik`), and the six
+520-byte stubs are one identical 1-frame Bink (`BIKi`, 640×480, 0.04 s). Retail's XMV is WMV2 with
+IMA ADPCM or PCM16 audio; the USA xbe plays `FMV\<name>` + `.xmv` and names `Tak` and `JN`, which
+retail does not ship (`ffprobe` on both trees' videos; the xbe's strings).
 
 ## 5f. Sound, transcoded (F40–F45, measured 2026-09-23)
 
@@ -640,7 +646,7 @@ is deliberately **not** part of `--selftest`.
 
 **Numbering.** `F`-numbers belong to this file and form a single contiguous series,
 **F1–F66**, plus **F32b**, a sub-fact of F32 — every number means exactly one thing. `PLAN.md`'s conversion and tooling
-facts use a separate **`P`** series (P1–P6), so the two documents can be cited side by
+facts use a separate **`P`** series (P1–P7), so the two documents can be cited side by
 side without ambiguity. `hport.py:29` used to read `"SNDS added in F12"`, a fact
 number that never existed; the SNDS fact is part of **F9** and the citation has been
 corrected.
