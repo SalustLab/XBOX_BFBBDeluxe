@@ -53,7 +53,8 @@ pin "$VENDOR/RenderWareFile" 7df8dee1a27ede0cf9164245214d7c9c3afbf99a
 #   industrialpark-headless.patch     - no dialogs (MessageBox, ChooseGame, ChoosePlatform),
 #                                       no MainForm (Phase 1)
 #   industrialpark-xbox-fields.patch  - fields IP wrote in the wrong byte order for Xbox,
-#                                       each measured against the retail twin (FORMAT.md F35-F36)
+#                                       each measured against the retail twin (FORMAT.md F35-F36),
+#                                       and payload shapes IP could not round-trip (F66)
 for PATCH in "$REPO"/patches/*.patch; do
     name="$(basename "$PATCH")"
     if git -C "$VENDOR" apply --reverse --check "$PATCH" 2>/dev/null; then

@@ -37,6 +37,10 @@ GATE_OUT = os.path.join(hport.WORKDIR, "tmp", "gate")
 #   spsc.HOP  - one of the 4 FORMAT.md section 6 wrongly called "split"
 #   jf02, jf03, b101, rb02 - carry every type whose Xbox field order IP got wrong
 #               (FORMAT.md F35-F36): SFX and TIMR, ATBL, ENV, SURF, each with a twin
+#   db05, rb02.HOP, gyc1, hb01 - carry the shapes IP could not round-trip (F66): a TIMR
+#               without RandomRange (twinned), SHRPs ending at a Sound location and 64
+#               little-endian projectile Gravity floats (slick_oilspill twinned), ANIMs
+#               with an extra offset row, a PLAT and a PARE with dead union bytes
 #   plus one zero-residue archive, selected from the ledger below.
 SAMPLE = [
     "ex/ex21.HIP",
@@ -50,12 +54,16 @@ SAMPLE = [
     "jf/jf03.HIP",
     "b1/b101.HIP",
     "rb/rb02.HIP",
+    "db/db05.HIP",
+    "rb/rb02.HOP",
+    "gy/gyc1.HIP",
+    "hb/hb01.HIP",
 ]
 
 # Types whose conversion is checked against the retail twin field by field. Each was
 # measured wrong before patches/industrialpark-xbox-fields.patch: a word of the output
 # that is the byte-reversal of retail's is a field left in the wrong order.
-TWIN_CHECKED = ("SFX ", "ATBL", "ENV ", "TIMR", "SURF")
+TWIN_CHECKED = ("SFX ", "ATBL", "ENV ", "TIMR", "SURF", "SHRP")
 
 XBOX_PFLG = 0x022A002E
 XBOX_PLAT = ["XB", "Xbox"]
@@ -294,6 +302,40 @@ def check_twins(recs, rels, outdir):
               if offenders or not n.get(t) else f"{n[t]} twinned assets")
 
 
+def check_passthrough(recs, rels, outdir):
+    """No asset of a convertible type may leave with its GameCube bytes unless those
+    bytes are endian-neutral: all zeros, or equal to the retail twin (TEXT, FLY, RAW,
+    PIPT, ALST - FORMAT.md F38). Anything else is one of IP's passthroughs - a class
+    whose round trip its build test rejected or whose reader threw, demoted to raw
+    GameCube bytes without a word (F66: the PLAT, PARE, ANIM, TIMR and SHRP were)."""
+    base_of = hport.base_index(recs)
+    left, n = [], 0
+    for rel in rels:
+        with open(os.path.join(hport.MOD_ROOT, rel), "rb") as fh:
+            sd = fh.read()
+        with open(os.path.join(outdir, rel), "rb") as fh:
+            od = fh.read()
+        src = {e["id"]: sd[e["off"]:e["off"] + e["size"]] for e in hport.parse_ahdr(sd)}
+        for e in hport.parse_ahdr(od):
+            ob = od[e["off"]:e["off"] + e["size"]]
+            if e["type"] in hport.UNCONVERTIBLE or not ob or ob != src.get(e["id"]):
+                continue
+            n += 1
+            key = f"{e['type']}:{e['name']}"
+            if not ob.strip(b"\0"):
+                continue
+            rr = hport.twin_rel(rel, base_of.get(key))
+            if rr:
+                with open(os.path.join(hport.GAME_ROOT, rr), "rb") as fh:
+                    rd = fh.read()
+                if any(ob == rd[x["off"]:x["off"] + x["size"]] for x in hport.parse_ahdr(rd)
+                       if f"{x['type']}:{x['name']}" == key):
+                    continue
+            left.append(f"{rel}::{key}")
+    check("[passthrough] every asset left with GameCube bytes is endian-neutral (zeros or = retail)",
+          not left, f"{len(left)} of {n}, e.g. {left[:3]}" if left else f"{n} unchanged, all neutral")
+
+
 def check_corrupt():
     """Section 8 item 6: a deliberately corrupted archive fails with a reason, and
     does not hang. Runs the driver directly - a corrupt file has no place in the
@@ -419,6 +461,7 @@ def main():
     check_conversion(recs, sample, GATE_OUT)
     check_residue(recs, sample, base, per_archive, sample_log, label="sample")
     check_twins(recs, sample, GATE_OUT)
+    check_passthrough(recs, sample, GATE_OUT)
     check_corrupt()
     check_undetected()
     check_scan_idempotent()
@@ -440,12 +483,13 @@ def main():
         check(f"[all] parser distinct == {len(hard)} (FORMAT.md F13)", distinct == hard)
         check(f"[all] parser occurrences == 3811 (FORMAT.md F13)", occurrences == 3811,
               f"got {occurrences}")
-        # The expected 6 is derived, not observed: ANIM 3 + PLAT 2 + BSP 1, each a real
-        # class IP refuses that the retail tree has no twin for. It read 24 until the
-        # renderer stand-in stopped leaving every Dyna constructor null - 18 DYNA were
-        # parse-failure fallbacks wearing the costume of class refusals.
-        check("[all] unlisted residue == 6 (ANIM 3, PLAT 2, BSP 1)",
-              len(unlisted) == 6,
+        # Derived, not observed: the one BSP, constructed as AssetJSP and so on IP's
+        # unconvertible class list, with no retail twin (it needs no conversion: a generic
+        # RW world, F66). It read 24 until the renderer stand-in stopped leaving every Dyna
+        # constructor null - 18 DYNA were parse-failure fallbacks wearing the costume of
+        # class refusals - and 6 until F66 made the ANIM 3 and PLAT 2 round-trip.
+        check("[all] unlisted residue == {BSP :hb01_hub_all_ext0}",
+              unlisted == {"BSP :hb01_hub_all_ext0"},
               f"got {len(unlisted)}: {sorted(unlisted)}")
 
     bad = [r for r in _results if not r[1]]

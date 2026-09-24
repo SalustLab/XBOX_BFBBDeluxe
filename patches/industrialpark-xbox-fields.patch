@@ -1,3 +1,44 @@
+diff --git a/IndustrialPark/Assets/Binary/AssetANIM_V1.cs b/IndustrialPark/Assets/Binary/AssetANIM_V1.cs
+index 2885c4e..5087763 100644
+--- a/IndustrialPark/Assets/Binary/AssetANIM_V1.cs
++++ b/IndustrialPark/Assets/Binary/AssetANIM_V1.cs
+@@ -80,9 +80,26 @@ namespace IndustrialPark
+         public AssetANIM_V1(Section_AHDR AHDR, Game game, Endianness endianness) : base(AHDR, game)
+         {
+             using (var reader = new EndianBinaryReader(AHDR.data, endianness))
++            {
+                 ReadAnim(reader);
++
++                // Xbox port: rb/rb02.HOP's three ANIMs end with one more offset row than
++                // the (timeCount - 1) the engine reads, unpadded; no other ANIM in either tree
++                // has one (FORMAT.md F66). Kept and written as the u16 row it is. Only here,
++                // on the asset's own payload - a cutscene's ANIM ends inside a larger stream.
++                if (BoneCount > 0 && reader.BaseStream.Length - reader.BaseStream.Position == BoneCount * 2)
++                {
++                    ExtraOffsets = new short[BoneCount];
++                    for (int j = 0; j < BoneCount; j++)
++                        ExtraOffsets[j] = reader.ReadInt16();
++                    Pad = false;
++                }
++            }
+         }
+ 
++        [Browsable(false)]
++        public short[] ExtraOffsets { get; set; }
++
+         public void ReadAnim(EndianBinaryReader reader)
+         {
+             reader.ReadUInt32();
+@@ -134,6 +151,9 @@ namespace IndustrialPark
+             foreach (var o in Offsets)
+                 foreach (var of in o)
+                     writer.Write(of);
++            if (ExtraOffsets != null)
++                foreach (var of in ExtraOffsets)
++                    writer.Write(of);
+ 
+             if (Pad)
+                 while (writer.BaseStream.Length % 4 != 0)
 diff --git a/IndustrialPark/Assets/Binary/AssetATBL.cs b/IndustrialPark/Assets/Binary/AssetATBL.cs
 index 20f8880..c88d9c0 100644
 --- a/IndustrialPark/Assets/Binary/AssetATBL.cs
@@ -54,6 +95,44 @@ index f1e3d06..3de925a 100644
              if (game >= Game.Incredibles)
              {
                  writer.Write(MinBounds_X);
+diff --git a/IndustrialPark/Assets/ObjectAssets/AssetPARE.cs b/IndustrialPark/Assets/ObjectAssets/AssetPARE.cs
+index 4e86260..d57fb06 100644
+--- a/IndustrialPark/Assets/ObjectAssets/AssetPARE.cs
++++ b/IndustrialPark/Assets/ObjectAssets/AssetPARE.cs
+@@ -35,6 +35,9 @@ namespace IndustrialPark
+ 
+         [Category(categoryName)]
+         public FlagBitmask EmitterFlags { get; set; } = ByteFlagsDescriptor("On");
++        // Xbox port: the unused rest of the 0x1C-byte emitter settings union (DeadBytes).
++        private DeadBytes deadSettings;
++
+         private EmitterType _emitterType;
+         [Category(categoryName)]
+         public EmitterType EmitterType
+@@ -43,6 +46,7 @@ namespace IndustrialPark
+             set
+             {
+                 _emitterType = value;
++                deadSettings = null;
+                 switch (_emitterType)
+                 {
+                     case EmitterType.CircleEdge:
+@@ -235,6 +239,7 @@ namespace IndustrialPark
+                         throw new ArgumentException($"Unknown particle emitter type: {_emitterType}");
+                 } // 0x1C in size
+ 
++                deadSettings = reader.ReadDead(0x2C);
+                 reader.BaseStream.Position = 0x2C;
+                 Emitter = reader.ReadUInt32();
+                 if (game == Game.Scooby)
+@@ -289,6 +294,7 @@ namespace IndustrialPark
+                 writer.Write(ParticleProperties);
+             }
+             ParticleEmitterSettings.Serialize(writer);
++            writer.WriteDead(deadSettings, 0x2C);
+             while (writer.BaseStream.Length < 0x2C)
+                 writer.Write((byte)0);
+             writer.Write(Emitter);
 diff --git a/IndustrialPark/Assets/ObjectAssets/AssetSURF.cs b/IndustrialPark/Assets/ObjectAssets/AssetSURF.cs
 index fa7324f..2dc447c 100644
 --- a/IndustrialPark/Assets/ObjectAssets/AssetSURF.cs
@@ -70,14 +149,40 @@ index fa7324f..2dc447c 100644
                  {
                      writer.Write(ImpactSound);
 diff --git a/IndustrialPark/Assets/ObjectAssets/AssetTIMR.cs b/IndustrialPark/Assets/ObjectAssets/AssetTIMR.cs
-index 892da65..f4db252 100644
+index 892da65..8bb54e2 100644
 --- a/IndustrialPark/Assets/ObjectAssets/AssetTIMR.cs
 +++ b/IndustrialPark/Assets/ObjectAssets/AssetTIMR.cs
-@@ -38,7 +38,7 @@ namespace IndustrialPark
+@@ -12,6 +12,10 @@ namespace IndustrialPark
+         public AssetSingle Time { get; set; }
+         [Category(categoryName)]
+         public AssetSingle RandomRange { get; set; }
++        // Xbox port: a TIMR can end at Time - db/db05.HIP's TIMER_CHERRY01 does, and so does
++        // its retail Xbox twin. Links are read from the end, so the absence is exact, not a guess.
++        [Browsable(false)]
++        public bool HasRandomRange { get; set; } = true;
+ 
+         public AssetTIMR(string assetName) : base(assetName, AssetType.Timer, BaseAssetType.Timer)
+         {
+@@ -27,7 +31,11 @@ namespace IndustrialPark
+                 Time = reader.ReadSingle();
+ 
+                 if (game != Game.Scooby)
+-                    RandomRange = reader.ReadSingle();
++                {
++                    HasRandomRange = reader.BaseStream.Position < linkStartPosition(reader.BaseStream.Length, _links.Length);
++                    if (HasRandomRange)
++                        RandomRange = reader.ReadSingle();
++                }
+             }
+         }
+ 
+@@ -37,8 +45,8 @@ namespace IndustrialPark
+             base.Serialize(writer);
              writer.Write(Time);
  
-             if (game != Game.Scooby)
+-            if (game != Game.Scooby)
 -                writer.Write(RandomRange);
++            if (game != Game.Scooby && HasRandomRange)
 +                writer.WriteSingleAsWritten(RandomRange);
              SerializeLinks(writer);
  
@@ -111,11 +216,140 @@ index 1ccd1f9..adad1b2 100644
              writer.Write(Frequency);
              writer.Write(MinFrequency);
              writer.Write(Sound);
+diff --git a/IndustrialPark/Assets/ObjectAssets/ClickableAssets/PlaceableAssets/AssetPLAT.cs b/IndustrialPark/Assets/ObjectAssets/ClickableAssets/PlaceableAssets/AssetPLAT.cs
+index 8d18811..4fe431e 100644
+--- a/IndustrialPark/Assets/ObjectAssets/ClickableAssets/PlaceableAssets/AssetPLAT.cs
++++ b/IndustrialPark/Assets/ObjectAssets/ClickableAssets/PlaceableAssets/AssetPLAT.cs
+@@ -15,6 +15,9 @@ namespace IndustrialPark
+             null,
+             "Solid");
+ 
++        // Xbox port: the unused rest of the type-specific block and of the motion (DeadBytes).
++        private DeadBytes deadSpecific, deadMotion;
++
+         private PlatType _platformType;
+         [Category(categoryName), DisplayName("Type")]
+         public PlatType PlatformType
+@@ -23,6 +26,7 @@ namespace IndustrialPark
+             set
+             {
+                 _platformType = value;
++                deadSpecific = deadMotion = null;
+ 
+                 if ((int)value > 3)
+                     TypeFlag = (byte)value;
+@@ -282,6 +286,7 @@ namespace IndustrialPark
+                         break;
+                 }
+ 
++                deadSpecific = reader.ReadDead(motionStart(game));
+                 reader.BaseStream.Position = motionStart(game);
+ 
+                 switch (PlatformType)
+@@ -308,6 +313,8 @@ namespace IndustrialPark
+                         Motion = new Motion(reader, game);
+                         break;
+                 }
++
++                deadMotion = reader.ReadDead(linkStartPosition(reader.BaseStream.Length, _links.Length));
+             }
+         }
+ 
+@@ -321,6 +328,7 @@ namespace IndustrialPark
+             PlatformSpecific.Serialize(writer);
+ 
+             var motionStart = this.motionStart(game);
++            writer.WriteDead(deadSpecific, motionStart);
+             while (writer.BaseStream.Length < motionStart)
+                 writer.Write((byte)0);
+             Motion.Serialize(writer);
+@@ -330,6 +338,7 @@ namespace IndustrialPark
+                 game >= Game.Incredibles ? 0xC8 :
+                 game == Game.Scooby ? 0xA8 : throw new System.ArgumentException("Invalid game");
+ 
++            writer.WriteDead(deadMotion, linkStart);
+             while (writer.BaseStream.Length < linkStart)
+                 writer.Write((byte)0);
+             SerializeLinks(writer);
+diff --git a/IndustrialPark/Assets/Shared/AssetSpecifics/ShrapnelEntry.cs b/IndustrialPark/Assets/Shared/AssetSpecifics/ShrapnelEntry.cs
+index 7534ce9..cc5ed2f 100644
+--- a/IndustrialPark/Assets/Shared/AssetSpecifics/ShrapnelEntry.cs
++++ b/IndustrialPark/Assets/Shared/AssetSpecifics/ShrapnelEntry.cs
+@@ -295,7 +295,8 @@ namespace IndustrialPark
+             writer.Write(MaxScale);
+             writer.Write(ScaleCurveID);
+             writer.Write(0);
+-            writer.Write(Gravity);
++            // Xbox port: 64 projectiles in db/db05.HIP's SHRPs store Gravity little-endian (F36).
++            writer.WriteSingleAsWritten(Gravity);
+ 
+             if (game >= Game.ROTU)
+                 LightInfo.Serialize(writer);
+@@ -368,6 +369,10 @@ namespace IndustrialPark
+         public AssetSingle InnerRadius { get; set; }
+         [Category(categoryName)]
+         public AssetSingle OuterRadius { get; set; }
++        // Xbox port: the last entry of a SHRP can end at its location - db/db05.HIP's
++        // fodder_shrapnel and duplicatotron1000_shrapnel do, and so do their retail Xbox twins.
++        [Browsable(false)]
++        public bool HasVolume { get; set; } = true;
+ 
+         public ShrapnelEntry_Sound(Game game) : base(game, IShrapnelType.Sound)
+         {
+@@ -378,7 +383,8 @@ namespace IndustrialPark
+         {
+             Sound = reader.ReadUInt32();
+             Source = ShrapnelLocation(reader, game);
+-            if (game < Game.Incredibles)
++            HasVolume = !reader.EndOfStream;
++            if (game < Game.Incredibles && HasVolume)
+             {
+                 Volume = reader.ReadSingle();
+                 InnerRadius = reader.ReadSingle();
+@@ -393,7 +399,7 @@ namespace IndustrialPark
+             writer.Write(Sound);
+             Source.Serialize(writer);
+ 
+-            if (game < Game.Incredibles)
++            if (game < Game.Incredibles && HasVolume)
+             {
+                 writer.Write(Volume);
+                 writer.Write(InnerRadius);
 diff --git a/IndustrialPark/Other/Endianness.cs b/IndustrialPark/Other/Endianness.cs
-index 062164d..3f3b8e9 100644
+index 062164d..5f38d04 100644
 --- a/IndustrialPark/Other/Endianness.cs
 +++ b/IndustrialPark/Other/Endianness.cs
-@@ -101,6 +101,32 @@ namespace IndustrialPark
+@@ -90,6 +90,29 @@ namespace IndustrialPark
+         public AssetColor ReadColor() => new AssetColor(ReadByte(), ReadByte(), ReadByte(), ReadByte());
+ 
+         public bool EndOfStream => BaseStream.Position == BaseStream.Length;
++
++        /// <summary>The bytes from here to <paramref name="end"/>: a union region the asset's
++        /// type does not use (see <see cref="EndianBinaryWriter.WriteDead"/>).</summary>
++        public DeadBytes ReadDead(long end) =>
++            end > BaseStream.Position ? new DeadBytes(ReadBytes((int)(end - BaseStream.Position)), endianness) : null;
++    }
++
++    // Xbox port (patches/industrialpark-xbox-fields.patch): the bytes of a union member an
++    // asset's type does not use - a PLAT's type-specific block or motion data, a PARE's
++    // emitter settings. IP models only the live member and writes zeros for the rest, so a
++    // payload with leftovers there failed its load-time build test and left as raw GameCube
++    // bytes (FORMAT.md F66). They have no byte order: kept on a same-endian write, which keeps
++    // the build test exact, and left to the caller's zero padding on a cross-endian one.
++    public class DeadBytes
++    {
++        public readonly byte[] Data;
++        public readonly Endianness ReadAs;
++
++        public DeadBytes(byte[] data, Endianness readAs)
++        {
++            Data = data;
++            ReadAs = readAs;
++        }
+     }
+ 
+     public class EndianBinaryWriter : BinaryWriter
+@@ -101,6 +124,42 @@ namespace IndustrialPark
              this.endianness = endianness;
          }
  
@@ -123,7 +357,8 @@ index 062164d..3f3b8e9 100644
 +        // float little-endian. Read big-endian, such a value is absurd while its byte-swap is
 +        // plausible; on ENV LoldHeight, TIMR RandomRange and SURF DamageTimer/DamageBounce that
 +        // test selects exactly the instances whose raw bytes equal the retail Xbox twin, and
-+        // none of the 2,563 it must leave alone (FORMAT.md F36). Only a little-endian write
++        // none of the 2,563 it must leave alone (FORMAT.md F36); on SHRP projectile Gravity, 64
++        // of 5,816, all in db/db05.HIP (F66). Only a little-endian write
 +        // corrects it: the GameCube round trip stays byte-exact, which IP's load-time build
 +        // test requires - correcting on read made it demote 196 assets to raw passthrough.
 +        public void WriteSingleAsWritten(float value)
@@ -144,6 +379,15 @@ index 062164d..3f3b8e9 100644
 +
 +        private static bool Plausible(float v) =>
 +            v == 0f || (!float.IsNaN(v) && !float.IsInfinity(v) && Math.Abs(v) > 1e-6f && Math.Abs(v) < 1e7f);
++
++        /// <summary>Writes <paramref name="dead"/> only when it was read in this writer's byte
++        /// order and ends exactly at <paramref name="end"/>; otherwise nothing, and the caller's
++        /// padding writes zeros (<see cref="DeadBytes"/>).</summary>
++        public void WriteDead(DeadBytes dead, long end)
++        {
++            if (dead != null && dead.ReadAs == endianness && BaseStream.Length + dead.Data.Length == end)
++                Write(dead.Data);
++        }
 +
          public byte[] ToArray() => ((MemoryStream)BaseStream).ToArray();
  

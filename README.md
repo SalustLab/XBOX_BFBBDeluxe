@@ -214,6 +214,17 @@ IP's own conversion on all 35,225 anim and camera items, the streams score a med
 against retail's, and the cutscene sound rows are now `SNDS` rows as retail has them (F65). The
 mod's own 0.65 s chunk grid is kept. The residue falls to **13,617**; `out/` is **2.480 GiB**.
 
+**3.10 — IP's last passthroughs, converted (2026-09-24; `FORMAT.md` §5m).** The 14 assets
+`verify` still declared as GameCube bytes (besides the endian-neutral `TEXT` and `FLY`) were
+rebuilt one by one with Industrial Park's own classes to see where each round trip broke. Four
+need no conversion — an icon already identical to retail, two all-zero tables, and a generic
+RenderWare world. The other ten were shapes IP could not round-trip: a timer and two shrapnel
+tables that end one field early (as their retail twins do), three animations with one extra
+offset row, and three platforms and an emitter holding leftovers in regions their type never
+reads. All ten now convert; the leftovers leave as zeros and the extra row is kept (the user's
+decisions). On the way, 64 shrapnel gravity floats stored little-endian in `db05` were found and
+fixed. `verify` declares **53**, every one endian-neutral; the gate passes **98/98**.
+
 ## Layout
 
 Four artifacts, in layers. Each layer has exactly one job.
@@ -286,7 +297,8 @@ bash build.sh
 The pin and its two submodules are recorded in `build.sh`'s header, and `build.sh` refuses
 a checkout at any other commit. It applies every `patches/*.patch` (idempotently) before
 compiling — the headless patch (no dialog can block), and the xbox-fields patch that corrects
-five fields IP wrote in the wrong byte order for Xbox; the vendor tree is expected to be dirty
+five fields IP wrote in the wrong byte order for Xbox and makes IP round-trip the payload shapes
+it used to pass through as GameCube bytes (`FORMAT.md` F66); the vendor tree is expected to be dirty
 afterwards, and only the patches are versioned. To change a patch that is already applied,
 edit the vendor file and regenerate the patch with `git -C <vendor> diff -- <its files>`.
 
