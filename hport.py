@@ -2333,10 +2333,11 @@ def geometry_list(buf):
 
 
 def _gc_lists(data, meshes, sizes, extra):
-    """Every mesh's strips as lists of index tuples, or None if any list fails to
-    end exactly at its declared size under this per-vertex layout."""
+    """(every mesh's strips as lists of index tuples, the matrix byte of each vertex
+    in the same order - empty without `extra`), or None if any list fails to end
+    exactly at its declared size under this per-vertex layout."""
     stride = extra + sum(sizes)
-    out = []
+    out, mtx = [], []
     for moff, msize in meshes:
         i, end, strips = moff, moff + msize, []
         if moff < 0 or end > len(data):
@@ -2354,6 +2355,8 @@ def _gc_lists(data, meshes, sizes, extra):
                 return None
             strip = []
             for _ in range(n):
+                if extra:
+                    mtx.append(data[i])
                 j, idx = i + extra, []
                 for s in sizes:
                     idx.append(data[j] if s == 1 else struct.unpack_from(">H", data, j)[0])
@@ -2362,7 +2365,7 @@ def _gc_lists(data, meshes, sizes, extra):
                 i += stride
             strips.append(strip)
         out.append(strips)
-    return out
+    return out, mtx
 
 
 def solid_tris(tris):
@@ -2423,6 +2426,7 @@ def gc_native_vertices(buf, g):
         lists = _gc_lists(data, meshes, sizes, 1)
     if lists is None:
         return None, "display list does not parse"
+    lists, mtx = lists
 
     bounds = sorted(d[0] for d in decls) + [dlen]
     pools = []
@@ -2448,7 +2452,12 @@ def gc_native_vertices(buf, g):
             tris.extend(tuple(value(i) for i in t) for t in _strip_tris(strips))
     except IndexError:
         return None, "index past its pool"
-    return {"verts": verts, "tris": tris, "extra": extra}, None
+    kp = have.get("pos")
+    pidx = [i[kp] for strips in lists for s in strips for i in s] if kp is not None else None
+    # pidx: each vertex's position-pool slot, where a weighted skin keeps its bones
+    # (F49); mtx: its matrix byte, a rigid skin's bone (used[m // 3]), else None.
+    return {"verts": verts, "tris": tris, "extra": extra, "pidx": pidx,
+            "mtx": mtx if extra else None}, None
 
 
 ATTR_ORDER = ("pos", "nrm", "col", "uv")
@@ -2540,6 +2549,311 @@ def geometry_vertices(buf, g):
     return rw_generic_vertices(buf, g)
 
 
+# ------------------------------------ the MODL payload beyond geometry (F49-F52)
+# Phase 3 item 1.1: what the re-encoder must transform besides the geometry. Section
+# types the vendor enum names (RenderWareFile/Enums/Section.cs), plus Skin, which it
+# does not know at all - IP carries it as raw bytes.
+
+RW_MATERIAL = 0x07
+RW_MATERIAL_LIST = 0x08
+RW_TEXTURE = 0x06
+RW_ATOMIC = 0x14
+RW_RIGHT_TO_RENDER = 0x1F
+RW_SKIN_PLG = 0x116
+RW_HANIM_PLG = 0x11E
+RW_USER_DATA_PLG = 0x11F
+RW_MATFX_PLG = 0x120
+RW_CONTAINERS = (RW_EXTENSION, RW_TEXTURE, RW_MATERIAL, RW_MATERIAL_LIST, RW_FRAME_LIST,
+                 RW_GEOMETRY, RW_CLUMP, RW_ATOMIC, RW_GEOMETRY_LIST)
+RW_NAMES = {RW_STRUCT: "Struct", 0x02: "String", RW_EXTENSION: "Ext", RW_TEXTURE: "Texture",
+            RW_MATERIAL: "Material", RW_MATERIAL_LIST: "MatList", RW_FRAME_LIST: "FrameList",
+            RW_GEOMETRY: "Geometry", RW_CLUMP: "Clump", RW_ATOMIC: "Atomic",
+            RW_GEOMETRY_LIST: "GeomList", RW_RIGHT_TO_RENDER: "RightToRender", 0x105: "Morph",
+            0x110: "SkyMipmap", RW_SKIN_PLG: "Skin", RW_HANIM_PLG: "HAnim",
+            RW_USER_DATA_PLG: "UserData", RW_MATFX_PLG: "MatEffects",
+            RW_PLATFORM_050E: "BinMesh", RW_NATIVE_DATA_PLG: "NativeData"}
+SKIN_MATRIX_PAD = (3, 7, 11, 15)   # the w column: garbage on both sides (F49)
+
+
+def rw_paths(buf, off=0, end=None, path=()):
+    """[(path, body)] for every section of a clump; path is ((type, n), ...) from the
+    top, n counting that type among its siblings. Only containers are recursed -
+    unlike rw_sections, whose depth cap stops above a Texture's extensions, and
+    which would read a GameCube skin as sections: it opens with a valid Struct
+    header (F49)."""
+    end = len(buf) if end is None else end
+    out, n = [], Counter()
+    while off + 12 <= end:
+        t, ln = struct.unpack_from("<II", buf, off)
+        e = off + 12 + ln
+        if e > end:
+            break
+        p = path + ((t, n[t]),)
+        n[t] += 1
+        out.append((p, buf[off + 12:e]))
+        if t in RW_CONTAINERS:
+            out.extend(rw_paths(buf, off + 12, e, p))
+        off = e
+    return out
+
+
+def path_label(p):
+    return "/".join(RW_NAMES.get(t, hex(t)) for t, _n in p)
+
+
+def _geometry_path(i):
+    return ((RW_CLUMP, 0), (RW_GEOMETRY_LIST, 0), (RW_GEOMETRY, i))
+
+
+def skin_body(buf, i):
+    """Geometry i's Skin PLG body, or None."""
+    return dict(rw_paths(buf)).get(_geometry_path(i) + ((RW_EXTENSION, 0), (RW_SKIN_PLG, 0)))
+
+
+def stub_vertices(buf, i):
+    """Geometry i's Struct numVertices: a native stub's is its position-pool size."""
+    s = dict(rw_paths(buf)).get(_geometry_path(i) + ((RW_STRUCT, 0),))
+    return struct.unpack_from("<I", s, 8)[0] if s and len(s) >= 12 else None
+
+
+def gc_skin(body, npos):
+    """(skin, None) for a GameCube native Skin PLG body, or (None, reason) - F49.
+
+    LE Struct header {1, len - 12, version} and platform 6, then numBones, numUsed,
+    maxWeights, pad, used[numUsed]; per position slot (npos, the stub's
+    numVertices) maxWeights bone indices then maxWeights u8 weights of 1/128 (F50),
+    both absent when maxWeights is 1 - a rigid skin's bone is the display list's
+    matrix byte; numBones big-endian 4x4 inverse matrices; 12 bytes.
+    """
+    if body is None or npos is None:
+        return None, "no skin"
+    if len(body) < 20:
+        return None, "short"
+    t, ln, _ver, plat = struct.unpack_from("<IIII", body)
+    if t != RW_STRUCT or ln + 12 != len(body) or plat != GC_NATIVE:
+        return None, "not a native skin"
+    nb, nu, mw = body[16:19]
+    p = 20 + nu
+    per = 2 * mw * npos if mw > 1 else 0
+    if p + per + 64 * nb + 12 != len(body):
+        return None, f"{len(body)} B != bones {nb} used {nu} weights {mw} positions {npos}"
+    return {"nb": nb, "nu": nu, "mw": mw, "used": body[20:p],
+            "idx": body[p:p + mw * npos] if per else None,
+            "w": body[p + mw * npos:p + per] if per else None,
+            "mats": struct.unpack_from(f">{16 * nb}f", body, p + per), "tail": body[-12:]}, None
+
+
+def rw_skin(body, nv):
+    """(skin, None) for a generic (retail) Skin PLG body over nv vertices, or
+    (None, reason): numBones, numUsed, maxWeights, pad, used[numUsed], nv x 4 bone
+    indices, nv x 4 LE float weights, numBones LE 4x4 matrices, 12 bytes."""
+    if body is None or nv is None:
+        return None, "no skin"
+    if len(body) < 4:
+        return None, "short"
+    nb, nu, mw = body[0:3]
+    q = 4 + nu
+    if q + 20 * nv + 64 * nb + 12 != len(body):
+        return None, f"{len(body)} B != bones {nb} used {nu} vertices {nv}"
+    return {"nb": nb, "nu": nu, "mw": mw, "used": body[4:q], "idx": body[q:q + 4 * nv],
+            "w": [struct.unpack_from("<4f", body, q + 4 * nv + 16 * v) for v in range(nv)],
+            "mats": struct.unpack_from(f"<{16 * nb}f", body, q + 20 * nv),
+            "tail": body[-12:]}, None
+
+
+def skin_quant(ws):
+    """The GameCube's u8 weights for four float ones (F50): floor(w * 128), then
+    the remainder to 128 one unit each to the non-zero weights in order. Lossy -
+    the floats cannot be recovered from the bytes."""
+    f = [int(x * 128) for x in ws]
+    rem = 128 - sum(f)
+    for i, x in enumerate(ws):
+        if rem and x > 0:
+            f[i] += 1
+            rem -= 1
+    return bytes(f)
+
+
+def skin_diff(gk, gv, rk, rv):
+    """[] when a GameCube skin says what its retail twin says, else what differs:
+    `header` (bone counts, used list), `matrices` (the pad column aside), `vertex`
+    (some retail vertex's bones or quantized weights). Retail vertices are reached
+    through the mod vertex of the same full value, so this is only meaningful for
+    a geometry geometry_diff calls exact."""
+    out = []
+    if (gk["nb"], gk["nu"], gk["mw"], gk["used"]) != (rk["nb"], rk["nu"], rk["mw"], rk["used"]):
+        out.append("header")
+    if len(gk["mats"]) != len(rk["mats"]) or any(
+            a != b for k, (a, b) in enumerate(zip(gk["mats"], rk["mats"]))
+            if k % 16 not in SKIN_MATRIX_PAD):
+        out.append("matrices")
+    at = defaultdict(list)
+    for k, v in enumerate(gv["verts"]):
+        at[v].append(k)
+    mw, used = gk["mw"], gk["used"]
+
+    def bones(k):
+        if mw > 1:
+            p = gv["pidx"][k] * mw
+            return gk["idx"][p:p + mw] + bytes(4 - mw), gk["w"][p:p + mw] + bytes(4 - mw)
+        m = gv["mtx"][k] // 3 if gv["mtx"] else 0
+        return (bytes([used[m], 0, 0, 0]) if m < len(used) else None), bytes([128, 0, 0, 0])
+
+    for i, v in enumerate(rv["verts"]):
+        want = (rk["idx"][4 * i:4 * i + 4], skin_quant(rk["w"][i]))
+        if not any(bones(k) == want for k in at.get(v, ())):
+            out.append("vertex")
+            break
+    return out
+
+
+def rw_frames(buf):
+    """[(rotation+position bytes, parent, HAnim body | None)] of a clump's FrameList,
+    one per frame in list order; frame k's extension is the FrameList's k-th."""
+    paths = dict(rw_paths(buf))
+    fl = paths.get(((RW_CLUMP, 0), (RW_FRAME_LIST, 0), (RW_STRUCT, 0)))
+    if not fl or len(fl) < 4:
+        return []
+    nf = struct.unpack_from("<I", fl)[0]
+    if len(fl) != 4 + 56 * nf:
+        return []
+    return [(fl[4 + 56 * k:52 + 56 * k], struct.unpack_from("<i", fl, 52 + 56 * k)[0],
+             paths.get(((RW_CLUMP, 0), (RW_FRAME_LIST, 0), (RW_EXTENSION, k),
+                        (RW_HANIM_PLG, 0))))
+            for k in range(nf)]
+
+
+def frame_tree_verdict(fm, fr):
+    """`same order`, `sibling order` (the same tree - every frame's matrix, HAnim id
+    and children - listed in another order), or `differs`. A root HAnim id of -1
+    reads as none: retail writes one, the native export does not (F51)."""
+    def hid(h):
+        v = struct.unpack_from("<i", h, 4)[0] if h and len(h) >= 8 else None
+        return None if v == -1 else v
+
+    def flat(fs):
+        return [(m, par, hid(h)) for m, par, h in fs]
+
+    def canon(fs):
+        kids = defaultdict(list)
+        for k, (_m, par, _h) in enumerate(fs):
+            kids[par].append(k)
+
+        def c(k):
+            return (fs[k][0], fs[k][2], tuple(sorted(c(j) for j in kids[k])))
+        return tuple(sorted(c(k) for k in kids[-1]))
+
+    if not fm or len(fm) != len(fr):
+        return "differs"
+    a, b = flat(fm), flat(fr)
+    if a == b:
+        return "same order"
+    try:
+        return "sibling order" if canon(a) == canon(b) else "differs"
+    except RecursionError:            # a parent cycle is not a tree
+        return "differs"
+
+
+def _matfx_parts(b):
+    """A material MatEffects body as (before, embedded texture's name strings,
+    after), or (b, None, b"") when it embeds no texture."""
+    if len(b) >= 32 and struct.unpack_from("<I", b, 20)[0] == RW_TEXTURE:
+        e = 32 + struct.unpack_from("<I", b, 24)[0]
+        names = [x.split(b"\0")[0] for p, x in rw_paths(b[20:e]) if p[-1][0] == 0x02]
+        return b[:20], names, b[e:]
+    return b, None, b""
+
+
+def modl_sections(buf, rbuf, mods, rets):
+    """[(section, verdict)] for a native MODL against its retail twin, the geometry
+    counts already equal; `mods`/`rets` are geom_verb's decodes. Noise is not
+    reported as a difference: a material's +8 word and bytes after a string's NUL
+    are uninitialised memory on both sides (F52)."""
+    mp, rp = dict(rw_paths(buf)), dict(rw_paths(rbuf))
+    out = [("only in mod", path_label(p)) for p in sorted(mp.keys() - rp.keys())]
+    out += [("only in retail", path_label(p)) for p in sorted(rp.keys() - mp.keys())]
+    for i, ((_s, m, _w), (_t, r, _x)) in enumerate(zip(mods, rets)):
+        gk, why = gc_skin(skin_body(buf, i), stub_vertices(buf, i))
+        rk, rwhy = rw_skin(skin_body(rbuf, i), stub_vertices(rbuf, i))
+        if why == rwhy == "no skin":
+            continue
+        if gk is None or rk is None:
+            out.append(("skin", f"refused: {'mod' if gk is None else 'retail'}: {why or rwhy}"))
+        elif not m or not r or geometry_diff(m, r):
+            out.append(("skin", "not judged: the geometry differs"))
+        else:
+            d = skin_diff(gk, m, rk, r)
+            out.append(("skin", "matches retail" if not d else "differs: " + ",".join(d)))
+            out.append(("skin kind", f"max weights {gk['mw']}, "
+                                     f"{'one bone' if gk['nu'] == 1 else 'several bones'}"))
+    fm, fr = rw_frames(buf), rw_frames(rbuf)
+    out.append(("frames", frame_tree_verdict(fm, fr)))
+    hier = [[h for _m, _p, h in fs if h and len(h) > 12] for fs in (fm, fr)]
+    out.append(("HAnim hierarchy", "equal" if hier[0] == hier[1] else "differs"))
+    for p, b in mp.items():
+        rb = rp.get(p)
+        if rb is None:
+            continue
+        last = tuple(t for t, _n in p[-3:])
+        if last[-2:] == (RW_MATERIAL, RW_STRUCT):
+            out.append(("material struct", "equal (the +8 word aside)"
+                        if b[:8] + b[12:] == rb[:8] + rb[12:] else "differs"))
+        elif last[-2:] == (RW_TEXTURE, 0x02):
+            out.append(("texture name", "equal" if b.split(b"\0")[0] == rb.split(b"\0")[0]
+                        else "differs"))
+        elif last[-2:] == (RW_TEXTURE, RW_STRUCT):
+            out.append(("texture flags (mod vs retail)", f"{b.hex()} vs {rb.hex()}"))
+        elif last == (RW_MATERIAL, RW_EXTENSION, RW_MATFX_PLG):
+            a, z = _matfx_parts(b), _matfx_parts(rb)
+            out.append(("material MatEffects", "equal" if b == rb else
+                        "equal but its embedded texture (flags, extensions)"
+                        if a[0] == z[0] and a[1] == z[1] and a[2] == z[2] else "differs"))
+        elif last == (RW_ATOMIC, RW_EXTENSION, RW_RIGHT_TO_RENDER):
+            fx = p[:-1] + ((RW_MATFX_PLG, 0),) in rp
+            out.append(("atomic skin type (mod vs retail)",
+                        f"{struct.unpack_from('<I', b, 4)[0]} vs "
+                        f"{struct.unpack_from('<I', rb, 4)[0]}"
+                        f"{' (MatEffects)' if fx else ''}"))
+    return out
+
+
+def modl_census(buf):
+    """[(fact, value)] of one MODL payload, for the census over both trees: what
+    retail itself ships decides which of the native payload's differences are
+    platform rules and which are optional (F51, F52)."""
+    paths = rw_paths(buf)
+    pm = dict(paths)
+    out = []
+    for p, b in paths:
+        last = tuple(t for t, _n in p[-3:])
+        if last[-2:] == (RW_FRAME_LIST, RW_STRUCT) and len(b) >= 4:
+            nf = struct.unpack_from("<I", b)[0]
+            if len(b) == 4 + 56 * nf:
+                out += [("frame flag word", b[56 + 56 * k:60 + 56 * k].hex()) for k in range(nf)]
+        elif last[-2:] == (RW_TEXTURE, RW_STRUCT) and len(b) >= 4:
+            out.append(("texture flag 0x10000",
+                        "set" if struct.unpack_from("<I", b)[0] & 0x10000 else "clear"))
+        elif last == (RW_ATOMIC, RW_EXTENSION, RW_RIGHT_TO_RENDER) and len(b) >= 8:
+            fx = p[:-1] + ((RW_MATFX_PLG, 0),) in pm
+            out.append(("atomic skin type", f"{struct.unpack_from('<I', b, 4)[0]}"
+                                            f"{' with MatEffects' if fx else ' without'}"))
+        elif last == (RW_GEOMETRY, RW_EXTENSION, RW_USER_DATA_PLG):
+            name = b[8:8 + struct.unpack_from("<I", b, 4)[0]] if len(b) >= 8 else b""
+            out.append(("geometry UserData", name.split(b"\0")[0].decode("latin-1")))
+    types = Counter(p[-1][0] for p, _b in paths)
+    geoms = types[RW_GEOMETRY]
+    for t in (0x105, 0x110):
+        out.append((f"{RW_NAMES[t]} sections", "none" if not types[t] else "some"))
+    out.append(("root frame HAnim", "yes" if ((RW_CLUMP, 0), (RW_FRAME_LIST, 0), (RW_EXTENSION, 0),
+                                              (RW_HANIM_PLG, 0)) in pm else "no"))
+    if types[RW_SKIN_PLG] and RW_NATIVE_DATA_PLG in types:
+        for i in range(geoms):
+            if skin_body(buf, i) is not None:
+                gk, why = gc_skin(skin_body(buf, i), stub_vertices(buf, i))
+                out.append(("native skin", "parses" if gk else f"refused: {why}"))
+    return out
+
+
 def geom_verb(recs, args):
     """Phase 3 item 1, read-only: are the mod's native MODLs and clump JSPs retail's
     geometry, vertex value for vertex value?
@@ -2563,6 +2877,13 @@ def geom_verb(recs, args):
     (geometry `-`, count = geometries, or `mod vs retail` when those differ).
     The stub's numVertices is NOT an oracle: it is not retail's vertex count
     (king_neptune_bind.dff: stub 1,233, retail 1,369, both decodes 1,367 distinct).
+
+    Phase 3 item 1.1 (F49-F52): every twinned MODL whose geometry counts agree is
+    also set against its twin section by section (modl_sections - skin, frames,
+    materials, atomics, sections on one side only; `MODL-sec` rows in --tsv), and
+    every MODL payload of both trees is censused (modl_census), which is what
+    says whether retail itself ships a variant. Exit 1 also on a native skin that
+    does not parse or a skin that disagrees with its twin over an exact geometry.
     """
     if not os.path.isdir(GAME_ROOT) or not os.path.isdir(MOD_ROOT):
         print("geom: an input tree is missing; see GAME_ROOT/MOD_ROOT", file=sys.stderr)
@@ -2629,7 +2950,16 @@ def geom_verb(recs, args):
 
     geo = {"MODL": Counter(), "JSP ": Counter()}
     occ = {"MODL": Counter(), "JSP ": Counter()}
+    secs = defaultdict(Counter)       # MODL payload sections, twinned (F49-F52)
+    census = defaultdict(Counter)     # (fact, class) -> value counts, every MODL
     detail = []
+
+    def take_census(cls, buf):
+        cls += " native" if any(s == RW_NATIVE_DATA_PLG
+                                for _d, s, _l, _o, _p in rw_sections(buf)) else " generic"
+        census[("payloads", cls)]["count"] += 1
+        for fact, v in modl_census(buf):
+            census[(fact, cls)][v] += 1
 
     def judge(fam, rel, name, mods, rets):
         """Per-geometry verdicts for one aligned pair; returns the unit's verdict."""
@@ -2688,6 +3018,8 @@ def geom_verb(recs, args):
                     continue
                 if not first:
                     continue
+                if buf:
+                    take_census("mod", buf)
                 if not buf or not any(s == RW_NATIVE_DATA_PLG
                                       for _d, s, _l, _o, _p in rw_sections(buf)):
                     continue
@@ -2699,7 +3031,12 @@ def geom_verb(recs, args):
                     occ["MODL"]["no-twin"] += 1
                     detail.append(f"MODL\t{rel}\t{n}\t-\t{len(mods)}\tno-twin")
                     continue
-                occ["MODL"][judge("MODL", rel, n, mods, decode(rbuf, False))] += 1
+                rets = decode(rbuf, False)
+                occ["MODL"][judge("MODL", rel, n, mods, rets)] += 1
+                if len(mods) == len(rets):
+                    for sec, v in modl_sections(buf, rbuf, mods, rets):
+                        secs[sec][v] += 1
+                        detail.append(f"MODL-sec\t{rel}\t{n}\t-\t-\t{sec}: {v}")
             groups = {k: v for k, v in groups.items() if k in native_stems}
             if groups and os.path.exists(os.path.join(GAME_ROOT, rel)):
                 for key, rbuf in retail(rel):
@@ -2722,6 +3059,17 @@ def geom_verb(recs, args):
                     continue
                 occ["JSP "]["stem:" + judge("JSP ", rel, f"{pair[5:]} @ {rr}", mods,
                                             decode(rbuf, False))] += 1
+        for rec in sorted((r for r in recs.values() if r["tree"] == "base" and is_valid(r)),
+                          key=lambda r: r["rel"]):
+            data, entries = read(GAME_ROOT, rec["rel"])
+            seen = set()
+            for t, n, off, size in entries:
+                if t != "MODL" or n in seen:
+                    continue
+                seen.add(n)
+                buf = payload(data, off, size)
+                if buf:
+                    take_census("retail", buf)
     except ValueError as ex:
         print(f"geom: {ex}", file=sys.stderr)
         return 2
@@ -2741,6 +3089,24 @@ def geom_verb(recs, args):
     print("NOTE: sets, bit-exact; '~' = equal at 1e-3; triangles with area only, "
           "winding ignored.")
 
+    print("\ngeom: MODL payload sections, native vs its twin (geometry counts equal)")
+    for sec in sorted(secs):
+        print(f"   {sec}")
+        for k, c in sorted(secs[sec].items(), key=lambda kv: (-kv[1], kv[0])):
+            print(f"     {k:60s} {c:>6}")
+    print("\ncensus: every MODL payload once per archive, by tree and kind")
+    for fact in sorted({f for f, _c in census}):
+        print(f"   {fact}")
+        for cls in sorted(c for f, c in census if f == fact):
+            vals = ", ".join(f"{v} {c}" for v, c in
+                             sorted(census[(fact, cls)].items(), key=lambda kv: (-kv[1], kv[0])))
+            print(f"     {cls:16s} {vals}")
+    print("NOTE: pad bytes (a material's +8 word, after a string's NUL, the skin "
+          "matrices' w column) are not differences.")
+    skin_bad = sum(c for k, c in secs["skin"].items() if k.startswith(("refused", "differs")))
+    skin_bad += sum(c for (f, _c), vals in census.items() if f == "native skin"
+                    for k, c in vals.items() if k != "parses")
+
     if args.tsv:
         path = os.path.abspath(args.tsv)
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -2750,7 +3116,7 @@ def geom_verb(recs, args):
                 fh.write(row + "\n")
         print(f"\ntsv: {path} ({len(detail)} rows)")
     return 1 if (oracle["over"] or oracle["short, unexplained"]
-                 or oracle["refused (not decoded)"]) else 0
+                 or oracle["refused (not decoded)"] or skin_bad) else 0
 
 
 # --------------------------------------------------- RWTX transcode (Phase 3.1)
@@ -3886,6 +4252,61 @@ def selftest():
     got = gc_native_vertices(fake, {"binmesh": 0, "native": 32, "struct": None})
     ok = got == (None, "display list does not parse")
     print(f"  [{'ok' if ok else 'FAIL'}] geometry refusal on a 0x90 list: {got}")
+    bad += 0 if ok else 1
+
+    # Phase 3 item 1.1 (F49-F51): the payload beyond geometry, on the same archive.
+    # king_neptune is weighted (4 per vertex), newscaster rigid on one bone.
+    def _b101_modl(root, name):
+        with open(os.path.join(root, "b1", "b101.HOP"), "rb") as fh:
+            d = fh.read()
+        return next((payload(d, off, size) for t, n, off, size in parse_entries(d)
+                     if t == "MODL" and n == name), None) or b""
+
+    for name, want in (("king_neptune_bind.dff", [[]]), ("newscaster_bind.dff", [[], []])):
+        mb, rb = _b101_modl(MOD_ROOT, name), _b101_modl(GAME_ROOT, name)
+        got, shape = [], []
+        for i, (mg, rg) in enumerate(zip(geometry_list(mb), geometry_list(rb))):
+            gk, why = gc_skin(skin_body(mb, i), stub_vertices(mb, i))
+            rk, rwhy = rw_skin(skin_body(rb, i), stub_vertices(rb, i))
+            if gk is None or rk is None:
+                got.append(why or rwhy)
+                continue
+            shape.append((gk["nb"], gk["nu"], gk["mw"]))
+            got.append(skin_diff(gk, geometry_vertices(mb, mg)[0],
+                                 rk, geometry_vertices(rb, rg)[0]))
+        nudged = None
+        if name.startswith("king") and got == want:
+            gk = gc_skin(skin_body(mb, 0), stub_vertices(mb, 0))[0]
+            gk["w"] = bytes([gk["w"][0] ^ 1]) + gk["w"][1:]
+            nudged = skin_diff(gk, geometry_vertices(mb, geometry_list(mb)[0])[0],
+                               rw_skin(skin_body(rb, 0), stub_vertices(rb, 0))[0],
+                               geometry_vertices(rb, geometry_list(rb)[0])[0])
+        ok = got == want and (nudged == ["vertex"] if name.startswith("king") else True)
+        print(f"  [{'ok' if ok else 'FAIL'}] skin vs retail, {name}: {got} (want {want}); "
+              f"bones/used/max {shape}" + (f"; one weight nudged reads {nudged}"
+                                           if name.startswith("king") else ""))
+        bad += 0 if ok else 1
+
+    # Two weight rows read from retail's king_neptune, and the mod's bytes for them.
+    got = [skin_quant(w).hex() for w in ((0.5013794302940369, 0.49862056970596313, 0.0, 0.0),
+                                         (0.4556354284286499, 0.45562365651130676,
+                                          0.08874089270830154, 0.0))]
+    ok = got == ["413f0000", "3b3a0b00"]
+    print(f"  [{'ok' if ok else 'FAIL'}] skin weight quantization: {got} "
+          f"(want ['413f0000', '3b3a0b00'])")
+    bad += 0 if ok else 1
+
+    fm = rw_frames(_b101_modl(MOD_ROOT, "king_neptune_bind.dff"))
+    fr = rw_frames(_b101_modl(GAME_ROOT, "king_neptune_bind.dff"))
+    moved = None
+    if len(fm) > 3:
+        moved = list(fm)
+        moved[3] = (moved[3][0], 0 if moved[3][1] != 0 else 1, moved[3][2])
+        moved = frame_tree_verdict(moved, fr)
+    got = frame_tree_verdict(fm, fr)
+    ok = got == "sibling order" and moved == "differs"
+    print(f"  [{'ok' if ok else 'FAIL'}] frame tree, king_neptune_bind: {got!r} "
+          f"(want 'sibling order'); one frame reparented reads {moved!r} (want 'differs')")
     bad += 0 if ok else 1
 
     print("\nSELFTEST " + ("OK" if not bad else f"FAILED ({bad})"))

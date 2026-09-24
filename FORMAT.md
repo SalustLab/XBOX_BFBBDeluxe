@@ -433,7 +433,7 @@ value set alone, with `~` when equal once floats round to 1e-3 (none does), and 
 every attribute agrees but not their combination; and the position sets of the triangles with
 area (winding ignored — strips alternate it). **Not compared: materials, frames, skin and other
 extensions** — this measures the geometry, not the whole payload (F24's `newscaster_bind`
-differs from retail in four FrameList flag bytes as well).
+differs from retail in four FrameList flag bytes as well). The rest of the payload is §5h.
 
 | # | fact | how it was measured |
 |---|---|---|
@@ -444,11 +444,37 @@ differs from retail in four FrameList flag bytes as well).
 **What this decides and what it does not.** Where a geometry is bit-exact, retail's Xbox payload
 already *is* the Xbox encoding of the mod's geometry — substituting it would supply the encoding,
 not overwrite the mod's content — but only once the rest of the payload (materials, frames,
-extensions) is shown equal too; that is not measured here. (Decided by the user 2026-09-24: no substitution —
+extensions) is shown equal too; that is measured in §5h (F49–F52). (Decided by the user 2026-09-24: no substitution —
 every native payload is re-encoded, the twins serving as the answer key; `NEXT_PHASE.md` §3.) Where it is not (8 MODL geometries, 70 JSP, 1 + 1 count mismatches, 40 twinless
 MODLs, the 46 `jsp_empty`), the route is a re-encode from native data to generic geometry, and
 the reader for it is the vendor's own (`NativeDataGC.cs`, which `Assimp_IO.GetNativeTriangleList`
 already expands to plain meshes).
+
+## 5h. MODL beyond geometry (F49–F52, measured 2026-09-24)
+
+Phase 3 item 1.1: what else in a native MODL the re-encoder must transform. Every number here is
+re-derived by `python hport.py geom --tsv tmp/geom.tsv` (≈25 s, read-only). Its `MODL payload
+sections` block sets each twinned native MODL whose geometry counts agree (933 of 934, all but
+`db/db05.HOP::robot_9a_bind.dff`) against its twin section by section (`MODL-sec` rows in the
+TSV). Its `census` block reads every MODL payload of both trees once per archive: 6,727 retail,
+13,514 mod generic and 974 mod native. That census is what says whether retail itself ships a
+variant, and so whether a difference is a platform rule. `--selftest` asserts the skin decoder
+on both skin kinds, the weight rule and the frame-tree comparator on real fixtures.
+
+| # | fact | how it was measured |
+|---|---|---|
+| F49 | **A native model's Skin PLG (0x116) is itself a GameCube encoding, and it decodes to retail's skin exactly.** Layout: an LE Struct header `{1, len−12, 0x1400ffff}` and platform `6` (so a section walker must never read a plugin body as sections), then `numBones, numUsed, maxWeights, pad`, `used[numUsed]`; **per position slot** (the stub's `numVertices`) `maxWeights` bone indices then `maxWeights` u8 weights, both absent when `maxWeights` is 1; `numBones` **big-endian** 4×4 inverse matrices; 12 zero bytes. Retail's generic skin is per *vertex*: 4 indices and 4 LE floats each, then LE matrices. **A rigid skin's bone is the display list's matrix byte, as `used[m // 3]`**; this is F46's extra byte, now explained. All **1,466** native skins parse. Of the twinned skins over an exact geometry, **1,424 of 1,424 match retail** vertex for vertex: max weights 2: 645, 3: 190, 4: 217; rigid on one bone 216, on several 156. The matrices are bit-equal except their w column, which is uninitialised on both sides (`barnacle_boy_bind`). 8 skins are not judged, because their geometry is the mod's edit (F47). The vendor has no skin support at all: 0x116 is not in `Section.cs` | `geom` (`skin`, `skin kind`; census `native skin`); `--selftest` (`skin vs retail` on `king_neptune_bind` 54/53/4 weighted and `newscaster_bind` rigid; one nudged weight reads `vertex`) |
+| F50 | **The GameCube skin weights are quantized, and the loss cannot be undone.** Each u8 is `floor(w·128)`; the remainder up to 128 then goes one unit each to the non-zero weights, in order. `skin_quant` of retail's floats gives the mod's bytes on every vertex F49 judged. Retail's `0.50138, 0.49862` is the mod's `65, 63`, and the floats cannot be recovered from those bytes. So **a re-encoded weighted skin will not be byte-identical to retail**: its oracle is `skin_quant(retail) == source`, and the output's weights are `u8/128` | `--selftest` (`skin weight quantization`, two rows of retail's `king_neptune_bind`); `geom`'s `skin` line |
+| F51 | **The frames are retail's, listed in another order.** Of the 933 native MODLs, 891 list retail's frame tree (every frame's matrix, parent, HAnim id and children) with siblings in another order, 39 list it in the same order, and 3 differ (`robot_arf_bind`, the mod's edit, F47). The HAnim hierarchy is equal in all 933. The native export writes no root HAnim (retail's twins carry id −1) and flag word `03000000` on **every** frame (28,448), where retail's twins read `00000000`. But retail itself ships `03000000` on 1,329 frames and no root HAnim in 446 payloads, so neither is a platform rule | `geom` (`frames`, `HAnim hierarchy`; census `frame flag word`, `root frame HAnim`); `--selftest` (`frame tree`; one reparented frame reads `differs`) |
+| F52 | **One more platform rule; the rest is noise, optional or the mod's content.** **Rule:** an atomic whose extensions carry MatEffects has Right-To-Render extra `2` in retail (202 of 202) and in the mod's own generic models (69 of 69). The native export writes `1` (380 of 380): 357 twinned atomics read `1 vs 2`. **Noise** (uninitialised bytes on both sides): a material Struct's word at +8 (1,591 of 1,591 equal without it) and the bytes after a String's NUL. **Optional**, because retail ships both variants: texture flag `0x10000` (the native export sets it on all 1,630; retail sets it on 871 and not on 7,184), and the sections the native export leaves out, SkyMipmap (absent in 1,212 retail payloads) and Morph (absent in 298). The 354 material MatEffects differences are exactly their embedded texture's flags and extensions. **Content:** 17 texture names (`chr_fish_F2`), and geometry UserData `HI_Tags` (372) and `HIAB` (5), which only native models carry and no retail payload does | `geom` (`atomic skin type`, `material struct`, `material MatEffects`, `texture flags`, `texture name`, `only in mod`/`only in retail`; census) |
+
+**What this means for the re-encoder.** It must *write* three things: generic Geometry with a
+BinMesh that carries its indices (F46), a generic Skin from F49 with `u8/128` weights (F50),
+and Right-To-Render `2` under MatEffects (F52). Everything else passes through as the mod has it:
+frames and their order, HAnim, materials, textures and their flags, UserData, atomics. The
+sections the native export omits (Morph, SkyMipmap, a root HAnim) are variants retail ships
+without, so leaving them out is not a departure from retail; nothing here says the engine needs
+them. **Not measured yet:** the same sections in the native clump JSPs.
 
 ## 6. `.HIP` and `.HOP` are INDEPENDENT archives
 
@@ -501,7 +527,7 @@ an empty asset, not an external pointer. This reads every archive (~3.2 GB), so 
 is deliberately **not** part of `--selftest`.
 
 **Numbering.** `F`-numbers belong to this file and form a single contiguous series,
-**F1–F48**, plus **F32b**, a sub-fact of F32 — every number means exactly one thing. `PLAN.md`'s conversion and tooling
+**F1–F52**, plus **F32b**, a sub-fact of F32 — every number means exactly one thing. `PLAN.md`'s conversion and tooling
 facts use a separate **`P`** series (P1–P6), so the two documents can be cited side by
 side without ambiguity. `hport.py:29` used to read `"SNDS added in F12"`, a fact
 number that never existed; the SNDS fact is part of **F9** and the citation has been

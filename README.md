@@ -177,8 +177,9 @@ every vertex against the retail twin's, bit-exact. **928 of the 934 native MODLs
 17,696 of 17,766 paired level-JSP geometries, are retail's geometry bit for bit**; what differs is
 the mod's retexturing and relighting, 40 models with no twin at all, and 46 `jsp_empty`
 placeholders. The decoder is checked against each payload's own stub triangle count (19,160
-equal, 131 short by zero-area triangles only). Only geometry was compared; materials, frames and
-extensions were not, so nothing is substituted yet (`FORMAT.md` F46–F48).
+equal, 131 short by zero-area triangles only). The materials, frames and extensions were
+measured next (`FORMAT.md` F49–F52): the skin is a GameCube encoding too, with
+weights quantized to 1/128, and one atomic flag follows MatEffects. The rest passes through.
 
 ## Layout
 
