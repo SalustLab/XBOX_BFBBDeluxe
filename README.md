@@ -171,6 +171,15 @@ to retail's.** 5,658 payloads and 139 tables are transcoded; 66 payloads that no
 keep their GameCube bytes (`FORMAT.md` F40). Sound grows 433 → 1,486 MiB, and `out/` to
 **2.338 GiB**.
 
+**3.6 — native geometry, measured at vertex level (2026-09-24).** `hport geom` decodes the mod's
+GameCube native geometry (the layout of Industrial Park's own `NativeDataGC` reader) and sets
+every vertex against the retail twin's, bit-exact. **928 of the 934 native MODLs with a twin, and
+17,696 of 17,766 paired level-JSP geometries, are retail's geometry bit for bit**; what differs is
+the mod's retexturing and relighting, 40 models with no twin at all, and 46 `jsp_empty`
+placeholders. The decoder is checked against each payload's own stub triangle count (19,160
+equal, 131 short by zero-area triangles only). Only geometry was compared; materials, frames and
+extensions were not, so nothing is substituted yet (`FORMAT.md` F46–F48).
+
 ## Layout
 
 Four artifacts, in layers. Each layer has exactly one job.
@@ -180,7 +189,7 @@ Four artifacts, in layers. Each layer has exactly one job.
 | `FORMAT.md` | L0 | Byte-level truth about the `HIP`/`HOP` format. Every fact carries how it was measured. |
 | `ledger.jsonl` | L1/L2 | The only durable state store — 373 records, one JSON object per line. Nothing else holds state. |
 | `PLAN.md` | spec | The executable plan: context, measured facts, phases 0–5, risks. |
-| `hport.py` | driver | The tool. `scan`, `report`, `residual`, `--selftest` (Phase 0), `convert` (Phase 1), `verify`, `rwtx` (Phase 3.1) and `sound` (Phase 3.2) — each with `--emit` to write and `--oracle` to check, `sound` read-only without them — and the read-only Phase 3 verbs `compare`, `classify` and `jsp`. |
+| `hport.py` | driver | The tool. `scan`, `report`, `residual`, `--selftest` (Phase 0), `convert` (Phase 1), `verify`, `rwtx` (Phase 3.1) and `sound` (Phase 3.2) — each with `--emit` to write and `--oracle` to check, `sound` read-only without them — and the read-only Phase 3 verbs `compare`, `classify`, `jsp` and `geom`. |
 
 `package` is named in the verb list but not yet implemented — that is Phase 5. `verify` was
 Phase 4's verb and is implemented early, because the Phase 2 sweep is unverifiable without

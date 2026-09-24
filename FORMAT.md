@@ -339,7 +339,7 @@ facts close that, and two of them replace earlier accounts outright.
 | F29 | **SNDI is two unrelated dialects and they partition cleanly: GameCube is `16 + 100·entries` big-endian, Xbox is `12 + 44·entries` little-endian.** The partition is exact rather than a near-miss — **no integer n satisfies `16+100n == 12+44n`** — so, unlike the paletted/CMPR and native/version-word pairs, there is no ordering to get wrong here. Mod: **139 archives, all `gc-table`**; retail: **63 archives, all `xbox-table`** | `python hport.py sound`; `--selftest` asserts the disjointness of the two layouts |
 | F30 | **The driver's SNDI rewrite is entirely two field classes — the header counts and the per-entry `Sound` assetID — and it is endianness, not a value change.** 23,106 differing bytes over 569,924 compared (4.054%), and every one is attributed: 14,740 bytes in `SND[Sound]` + 7,844 in `SNDS[Sound]` + the three header counts (nSND 266, nSNDS 192, nCIN 64) = 23,106 exactly. Nothing lands in any 16-bit field (`Loop`, `format`, `yn1`, `yn2`, `gain_factor`, the `coefs`) and nothing lands in `discarded` | `python hport.py sound`, which attributes every differing byte to the field it fell in via the vendor's read order. **This refutes the handoff of 2026-09-22 (its §3.1) both ways**: "16-bit values that wrap" and the `IM\x00-` → `IM\x00.` byte do not appear in the accounting, and "no byte-swapping of any kind" is wrong — the mechanism is the hardcoded big-endian reader (`AssetSNDI_GCN_V1.cs:126`) meeting the little-endian writer `Save()` hands it |
 | F31 | **The SNDI entry's declared length reproduces its payload's size under `ceil32(ceil(num_adpcm_nibbles/2))` for 91.43% of `SND ` and 93.36% of `SNDS` elements** — 39/133 and 39/96 archives exact. The residual is small and **not explained**: the largest single case is a table row declaring 4 bytes against a 256-byte payload, and `b1/b106.HOP` has three near-misses (8576/8568 ×2, 20512/20704). The relation is therefore well-supported and not a law | `python hport.py sound`; the 32-byte grid is the RWTX mip family (F21) but a different rule — `b1/b106.HOP` has a payload of 6406 B, which is not on it |
-| F32 | **A mod level's clump JSP and its retail twin are the same geometry: the mod's clump JSPs, grouped by name-stem, reproduce retail's per-geometry vertex-count list *element for element*.** 52 of 52 comparable stems, **13,418 geometries**, zero count mismatches, zero zero-geometry rows. A mod level is shipped split as `<level>0..N` beside a retail `<level>0`, and concatenating the mod's parts by stem gives retail's list exactly. **Bound, not proof**: this establishes the partition at per-geometry vertex *count* level. Whether the vertex *values* are also identical is not established — the mod's geometry lives in `0x0510` native chunks and comparing those needs a decoder this repository does not have | `python hport.py jsp --tsv tmp/jsp.tsv`; `--selftest` asserts the `hb01_hub_all_ext` stem against the retail twin, so a regression fails loudly instead of moving a residue count |
+| F32 | **A mod level's clump JSP and its retail twin are the same geometry: the mod's clump JSPs, grouped by name-stem, reproduce retail's per-geometry count list *element for element*.** 52 of 52 comparable stems, **13,418 geometries**, zero count mismatches, zero zero-geometry rows. A mod level is shipped split as `<level>0..N` beside a retail `<level>0`, and concatenating the mod's parts by stem gives retail's list exactly. **Corrected 2026-09-24:** the count compared is BinMeshPLG's `totalIndices` (the u32 at `0x050E`+8), not a vertex count as this row first said — `b1/b101.HOP::newscaster_bind.dff` reads 13 there over 12 vertices; the element-for-element conclusion is unaffected. **The value level is now measured: F48** — the decoder this row said the repository lacked was in the vendor tree all along (`NativeDataGC.cs`) | `python hport.py jsp --tsv tmp/jsp.tsv`; `--selftest` asserts the `hb01_hub_all_ext` stem against the retail twin, so a regression fails loudly instead of moving a residue count |
 | F32b | **One retail clump JSP has no mod counterpart at all: `hb/hb00.HOP::prolog_BSP` (with its `prolog_BSP0` sibling).** The DELUXE mod ships no JSP for that level. Nothing is missing from `out/` — the mod is the authority on its own content | `python hport.py jsp`'s `no-mod-group` verdict; the same walk lists both retail names |
 
 Two corrections this measurement forced on earlier rows, besides F30's:
@@ -418,6 +418,38 @@ are written in retail's row format, describing their `SNDS`; the 8 table rows wh
 exists in no archive (`flags.tsv: no-payload`), written as PCM of their declared length; and the
 one row at sample rate 0 (`rate-0`), carried as the mod wrote it.
 
+## 5g. Geometry, value for value (F46–F48, measured 2026-09-24)
+
+Phase 3 item 1: before choosing between "retail's Xbox encoding already carries this content"
+and "write a re-encoder", measure whether the mod's native geometry (`NativeDataPLG` 0x0510,
+F24) holds retail's vertex **values**, not only its counts (F32). Every fact here is re-derived
+by `python hport.py geom --tsv tmp/geom.tsv` (≈45 s, read-only); `--selftest` asserts the
+decoders, the comparator and one level stem on real fixtures.
+
+What is compared, per Geometry: the **set** of full vertices (position, normal, prelit colour,
+first UV set — GC indexes each attribute pool separately and retail repeats a vertex at every
+seam, so order and multiplicity are encodings), bit-exact; on a mismatch, each attribute's
+value set alone, with `~` when equal once floats round to 1e-3 (none does), and `pairing` when
+every attribute agrees but not their combination; and the position sets of the triangles with
+area (winding ignored — strips alternate it). **Not compared: materials, frames, skin and other
+extensions** — this measures the geometry, not the whole payload (F24's `newscaster_bind`
+differs from retail in four FrameList flag bytes as well).
+
+| # | fact | how it was measured |
+|---|---|---|
+| F46 | **The GameCube native geometry decodes completely, and its own stub checks it.** Layout per the vendor reader (`RenderWareFile/Other/NativeDataGC.cs`, `NativeDataStruct_0001.cs`): LE `nativeType 6, headerLen, dataLen`, then big-endian `s16, s16 meshIndex, s32, s32 nDecl`, `nDecl × {s32 offset, u8 attribute (9 pos, 10 nrm, 11 col, 13/14 uv), u8 entrySize, u8 indexType (2 u8, 3 u16), u8}`, one `{offset, size}` per BinMesh mesh — `headerLen` is exactly `12 + 8·nDecl + 8·nMeshes` — then per mesh a GX display list (`0x98` strip, BE u16 count, one index per attribute) and the pools (BE floats, RGBA8). **19,291 of 19,291** mod native geometries (MODL + JSP) decode, none refused. **391** — every one a skinned `*_bind` MODL — parse only under the vendor's one-extra-byte-per-vertex layout (its `fixFlag`, a matrix index), and only after the plain layout fails to end at its size; the **372** of them with a twin are all bit-exact against it, which settles that layout by the answer key rather than by the vendor's say-so. The 40-byte stub Struct beside the native chunk keeps `numTriangles`, which the decoder never reads: **19,160** decode to exactly that many; the other **131** fall short **only by zero-area triangles** — each one's retail twin has exactly as many triangles with area (`prawn_bind.dff`: stub and retail 1,735, retail keeping 172 zero-area, the strips 80). The stub's `numVertices` is **not** an oracle: `king_neptune_bind.dff` reads 1,233 there against retail's 1,369, and both decodes hold 1,367 distinct vertices | `geom`'s oracle line; `--selftest` (`geometry decode` on both platforms' `newscaster_bind.dff`, 12/10 and 29/27; a synthetic `0x90` list refused, not decoded) |
+| F47 | **928 of the 934 native MODLs with a retail twin are retail's geometry bit for bit** — all **1,426** of their geometries. Of the rest: 5 differ, all the mod's edits (`prawn_bind.dff` ×2 archives: UVs; `robot_arf_bind.dff` ×3: normals, and one geometry moved — positions, normals, triangles), 1 has another geometry count (`db/db05.HOP::robot_9a_bind.dff`). **40 have no twin at all** — the mod's own models: `robot_0a_fodder_bind.dff_COPY0` ×19, `frag_enemy_crate_explode_01–05` and `fishbiker_2_bind` ×2 each, 9 more once. No difference anywhere is float noise | `geom` (MODL block); `tmp/geom.tsv` rows `MODL` |
+| F48 | **The mod's level geometry is retail's, value for value, in 17,696 of 17,766 paired geometries (99.6%)** — F32 at vertex level. 70 stems carry a native clump: 43 are bit-exact throughout, 26 differ somewhere, 1 has another geometry count (`jf/jfc1.HOP`'s `db06_dream_bubble_patricks_mind`: 1 geometry against retail's 15). The 70 differing geometries are overwhelmingly the mod's retexturing and relighting — UV 29, colour+UV 18, `pairing` 11, colour 5, others 3 — and only **4** touch a position. The other **46** stems are `jsp_empty`, a mod-only placeholder with no twin. Two alignment facts F32's same-archive walk never needed: **19 stems pair only across archives** (a mod-only archive reusing a level's geometry, `b1/b102.HOP`'s `b101_sandy_boss_stage_gc_10` → `b1/b101.HOP`), found by the group's first part name through `twin_rel` — not `<stem>0`, since `jsp_stem` strips every digit and b101's collision `…_gc_1` shares the stem; and **a 31-character truncated name can carry several parts** (`db/db01.HOP` ships 135 geometries under `db01_dream_bubble_spongebobs_dr`), and in retail a collision mesh and a clump (`jf/jf04.HOP`), so every entry is read, never the first per name | `geom` (JSP block); `--selftest` (`JSP split-link at value level`: `hb01_hub_all_ext`, 296 of 296 geometries bit-exact) |
+
+**What this decides and what it does not.** Where a geometry is bit-exact, retail's Xbox payload
+already *is* the Xbox encoding of the mod's geometry — substituting it would supply the encoding,
+not overwrite the mod's content — but only once the rest of the payload (materials, frames,
+extensions) is shown equal too; that is not measured here. (Decided by the user 2026-09-24: no substitution —
+every native payload is re-encoded, the twins serving as the answer key; `NEXT_PHASE.md` §3.) Where it is not (8 MODL geometries, 70 JSP, 1 + 1 count mismatches, 40 twinless
+MODLs, the 46 `jsp_empty`), the route is a re-encode from native data to generic geometry, and
+the reader for it is the vendor's own (`NativeDataGC.cs`, which `Assimp_IO.GetNativeTriangleList`
+already expands to plain meshes).
+
 ## 6. `.HIP` and `.HOP` are INDEPENDENT archives
 
 | # | fact | how it was measured |
@@ -469,7 +501,7 @@ an empty asset, not an external pointer. This reads every archive (~3.2 GB), so 
 is deliberately **not** part of `--selftest`.
 
 **Numbering.** `F`-numbers belong to this file and form a single contiguous series,
-**F1–F45**, plus **F32b**, a sub-fact of F32 — every number means exactly one thing. `PLAN.md`'s conversion and tooling
+**F1–F48**, plus **F32b**, a sub-fact of F32 — every number means exactly one thing. `PLAN.md`'s conversion and tooling
 facts use a separate **`P`** series (P1–P6), so the two documents can be cited side by
 side without ambiguity. `hport.py:29` used to read `"SNDS added in F12"`, a fact
 number that never existed; the SNDS fact is part of **F9** and the citation has been

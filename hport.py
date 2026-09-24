@@ -7,11 +7,11 @@ Durable state: ledger.jsonl (L1/L2). No other file stores state; convert-log.jso
 is a derived cache - losing it costs time, not truth.
 
 Verbs: scan | convert | residual | verify | compare | classify | rwtx | sound
-       | jsp | package | report
+       | jsp | geom | package | report
 Implemented: scan | report | residual | convert | verify | compare | classify
-             | rwtx | sound | jsp | --selftest
+             | rwtx | sound | jsp | geom | --selftest
 Phases: 0 = scan/report/selftest, 1 = convert, 3 = compare + classify + sound +
-        jsp (all measure-only) and rwtx (measure-only unless --emit), 4 = verify
+        jsp + geom (all measure-only) and rwtx (measure-only unless --emit), 4 = verify
         (done early - the Phase 2 sweep is unverifiable without it), 5 = package
 """
 import argparse
@@ -191,7 +191,7 @@ SNDI_GC_SENTINEL = 0xCDCDCDCD
 # (125 mod occurrences, 0 in retail). GeometryList holds the Geometry children.
 RW_GEOMETRY_LIST = 0x1A
 RW_WORLD = 0x0B
-RW_PLATFORM_050E = 0x50E      # per-geometry descriptor; vertex count at +8
+RW_PLATFORM_050E = 0x50E      # BinMeshPLG: flags, numMeshes, totalIndices (+8)
 JSP_TAG = 0xBEEF01
 JSP_TAG2 = 0xBEEF02
 JSP_TAG3 = 0xBEEF03
@@ -1499,11 +1499,12 @@ def jsp_shape(buf):
         World 0x0b            the `BSP ` family, which is not in UNCONVERTIBLE -
                               it reaches this function only from the `jsp` verb
 
-    The per-geometry vertex count is the u32 at +8 of the 0x050e descriptor, and
-    it is comparable across platforms: hb01_hub_all_ext0's first geometry is 23
-    vertices in both trees. Retail's descriptor is 112 bytes where the mod's is
-    20, but the count sits at the same offset in both and the extra bytes are not
-    a count.
+    The per-geometry count is the u32 at +8 of the 0x050e section - BinMeshPLG's
+    totalIndices, NOT a vertex count (b1/b101.HOP::newscaster_bind.dff: 13 indices
+    over 12 vertices; FORMAT.md F32) - and it is comparable across platforms:
+    hb01_hub_all_ext0's first geometry reads 23 in both trees. Retail's section is
+    112 bytes where the mod's is 20 (retail carries the index lists, native data
+    does not), but the count sits at the same offset in both.
     """
     if not buf or len(buf) < 12:
         return "empty", "", []
@@ -2285,6 +2286,471 @@ def jsp_verb(recs, args):
                 fh.write(row + "\n")
         print(f"\ntsv: {path} ({len(detail)} rows)")
     return 0
+
+
+# ------------------------------------------- geometry values (Phase 3 item 1)
+# Is the mod's native (GameCube) geometry retail's, value for value? F32 settled
+# the partition at count level; this reads the vertices themselves.
+#
+# The GameCube native layout is the vendor's reader, not a guess
+# (RenderWareFile/Other/NativeDataGC.cs, NativeDataStruct_0001.cs):
+#
+#   0x0510 > Struct: LE u32 nativeType (6) | LE headerLen | LE dataLen | then BE:
+#     s16 unk, s16 meshIndex, s32 unk, s32 nDecl
+#     nDecl x {s32 offset, u8 attr, u8 entrySize, u8 indexType (2 u8, 3 u16), u8}
+#     one {s32 offset, s32 size} per BinMesh (0x050E) mesh      -> headerLen
+#     data: per mesh a GX display list (0x98 strip, BE u16 count, one index per
+#           attribute per vertex; 0x00 is a NOP), then the attribute pools
+#
+# headerLen is exactly 12 + 8*nDecl + 8*nMeshes - which checks the mesh count read
+# from the BinMesh. The vendor retries a list that does not parse with one extra
+# byte per vertex (its fixFlag, a matrix index on skinned models); so does this,
+# but only on a list that fails to end exactly at its declared size.
+
+GC_ATTR = {9: ("pos", 12), 10: ("nrm", 12), 11: ("col", 4), 13: ("uv", 8), 14: ("uv2", 8)}
+GC_NATIVE = 6
+GX_STRIP = 0x98
+RW_NATIVE_GEOMETRY = 0x01000000   # geometry flags: the Struct is a stub
+
+
+def geometry_list(buf):
+    """Per Geometry of a clump, in order: {struct, binmesh, native} offsets.
+
+    rw_sections is depth-first, so a Geometry's children follow it and precede the
+    next Geometry; its parent tag alone cannot tell two Geometries apart.
+    """
+    out = []
+    for _d, t, _ln, off, par in rw_sections(buf):
+        if t == RW_GEOMETRY:
+            out.append({"struct": None, "binmesh": None, "native": None})
+        elif out and t == RW_STRUCT and par == RW_GEOMETRY:
+            out[-1]["struct"] = off
+        elif out and t == RW_PLATFORM_050E:
+            out[-1]["binmesh"] = off
+        elif out and t == RW_NATIVE_DATA_PLG:
+            out[-1]["native"] = off
+    return out
+
+
+def _gc_lists(data, meshes, sizes, extra):
+    """Every mesh's strips as lists of index tuples, or None if any list fails to
+    end exactly at its declared size under this per-vertex layout."""
+    stride = extra + sum(sizes)
+    out = []
+    for moff, msize in meshes:
+        i, end, strips = moff, moff + msize, []
+        if moff < 0 or end > len(data):
+            return None
+        while i < end:
+            op = data[i]
+            if op == 0:
+                i += 1
+                continue
+            if op != GX_STRIP or i + 3 > end:
+                return None
+            n = struct.unpack_from(">H", data, i + 1)[0]
+            i += 3
+            if i + n * stride > end:
+                return None
+            strip = []
+            for _ in range(n):
+                j, idx = i + extra, []
+                for s in sizes:
+                    idx.append(data[j] if s == 1 else struct.unpack_from(">H", data, j)[0])
+                    j += s
+                strip.append(tuple(idx))
+                i += stride
+            strips.append(strip)
+        out.append(strips)
+    return out
+
+
+def solid_tris(tris):
+    """The triangles with area: three distinct positions. A zero-area triangle is
+    never rasterized, and the platforms keep different numbers of them - retail
+    172 in bc/bc05.HOP::prawn_bind.dff's first geometry, the GC strips 80, which is
+    the whole of that geometry's shortfall against its stub (1,735 vs 1,643)."""
+    return [t for t in tris if len({v[0] for v in t}) == 3]
+
+
+def _strip_tris(strips):
+    """Non-degenerate triangles of GX triangle strips, as vertex triples."""
+    tris = []
+    for s in strips:
+        for k in range(len(s) - 2):
+            a, b, c = s[k], s[k + 1], s[k + 2]
+            if a != b and b != c and a != c:
+                tris.append((a, b, c))
+    return tris
+
+
+def gc_native_vertices(buf, g):
+    """({verts, tris}, None) for a native Geometry, or (None, reason): refuse, never
+    guess. A vertex is the tuple of its attribute values in ATTR_ORDER."""
+    if g["binmesh"] is None:
+        return None, "no binmesh"
+    n_meshes = struct.unpack_from("<I", buf, g["binmesh"] + 16)[0]
+    s = g["native"] + 12
+    if s + 36 > len(buf):
+        return None, "truncated"
+    st = struct.unpack_from("<I", buf, s)[0]
+    ntype, hlen, dlen = struct.unpack_from("<III", buf, s + 12)
+    if st != RW_STRUCT or ntype != GC_NATIVE:
+        return None, f"native type {ntype}"
+    q = s + 24
+    nd = struct.unpack_from(">i", buf, q + 8)[0]
+    if hlen != 12 + 8 * nd + 8 * n_meshes:
+        return None, f"header {hlen} != decls {nd} + meshes {n_meshes}"
+    decls = []
+    for k in range(nd):
+        doff, attr, size, itype, _u = struct.unpack_from(">iBBBB", buf, q + 12 + 8 * k)
+        if GC_ATTR.get(attr, (None, None))[1] != size:
+            return None, f"attribute {attr} size {size}"
+        if itype not in (2, 3):
+            return None, f"index type {itype}"
+        decls.append((doff, GC_ATTR[attr][0], size, itype - 1))
+    mt = q + 12 + 8 * nd
+    meshes = [struct.unpack_from(">ii", buf, mt + 8 * k) for k in range(n_meshes)]
+    data = buf[mt + 8 * n_meshes:mt + 8 * n_meshes + dlen]
+    if len(data) != dlen:
+        return None, "data truncated"
+
+    sizes = [d[3] for d in decls]
+    extra = 0
+    lists = _gc_lists(data, meshes, sizes, 0)
+    if lists is None:
+        extra = 1
+        lists = _gc_lists(data, meshes, sizes, 1)
+    if lists is None:
+        return None, "display list does not parse"
+
+    bounds = sorted(d[0] for d in decls) + [dlen]
+    pools = []
+    for doff, name, size, _i in decls:
+        end = bounds[bounds.index(doff) + 1]
+        fmt = ">4B" if name == "col" else f">{size // 4}f"
+        pools.append((name, [struct.unpack_from(fmt, data, o)
+                             for o in range(doff, end - size + 1, size)]))
+    have = {name: k for k, (name, _p) in enumerate(pools)}
+
+    def value(idx):
+        out = []
+        for name in ATTR_ORDER:
+            k = have.get(name)
+            out.append(None if k is None else pools[k][1][idx[k]])
+        return tuple(out)
+
+    verts, tris = [], []
+    try:
+        for strips in lists:
+            for s in strips:
+                verts.extend(value(i) for i in s)
+            tris.extend(tuple(value(i) for i in t) for t in _strip_tris(strips))
+    except IndexError:
+        return None, "index past its pool"
+    return {"verts": verts, "tris": tris, "extra": extra}, None
+
+
+ATTR_ORDER = ("pos", "nrm", "col", "uv")
+
+
+def rw_generic_vertices(buf, g):
+    """({verts, tris}, None) for a generic (retail-style) Geometry Struct, or
+    (None, reason) when its declared contents do not account for every byte."""
+    off = g["struct"]
+    ln, ver = struct.unpack_from("<II", buf, off + 4)
+    p, end = off + 12, off + 12 + ln
+    flags, ntri, nv, nmt = struct.unpack_from("<IIII", buf, p)
+    if flags & RW_NATIVE_GEOMETRY:
+        return None, "native"
+    p += 16
+    lib = (((ver >> 14) & 0x3FF00) + 0x30000) | ((ver >> 16) & 0x3F) if ver & 0xFFFF0000 else ver << 8
+    if lib < 0x34000:
+        p += 12                       # ambient/specular/diffuse
+    col = uv = nrm = pos = None
+    if flags & 0x08:
+        col = [struct.unpack_from("4B", buf, p + 4 * i) for i in range(nv)]
+        p += 4 * nv
+    ntex = (flags >> 16) & 0xFF or (2 if flags & 0x80 else 1 if flags & 0x04 else 0)
+    if ntex:
+        uv = [struct.unpack_from("<2f", buf, p + 8 * i) for i in range(nv)]
+        p += 8 * nv * ntex
+    tri_idx = [struct.unpack_from("<4H", buf, p + 8 * i) for i in range(ntri)]
+    p += 8 * ntri
+    for m in range(nmt):
+        has_v, has_n = struct.unpack_from("<II", buf, p + 16)
+        p += 24
+        if has_v:
+            if m == 0:
+                pos = [struct.unpack_from("<3f", buf, p + 12 * i) for i in range(nv)]
+            p += 12 * nv
+        if has_n:
+            if m == 0:
+                nrm = [struct.unpack_from("<3f", buf, p + 12 * i) for i in range(nv)]
+            p += 12 * nv
+    if p != end or pos is None:
+        return None, f"struct {ln} B, contents account for {p - off - 12}"
+    cols = {"pos": pos, "nrm": nrm, "col": col, "uv": uv}
+    verts = [tuple(None if cols[a] is None else cols[a][i] for a in ATTR_ORDER)
+             for i in range(nv)]
+    tris = [(verts[v1], verts[v2], verts[v3]) for v2, v1, _m, v3 in tri_idx]
+    return {"verts": verts, "tris": tris}, None
+
+
+def _near(v):
+    """A value with its floats rounded to 1e-3 - float noise vs a real edit."""
+    if v is None or isinstance(v[0], int):
+        return v
+    return tuple(round(x, 3) for x in v)
+
+
+def geometry_diff(m, r):
+    """[] when two decoded geometries carry the same vertices and triangles bit for
+    bit, else what differs: an attribute (`pos`, `nrm`, `col`, `uv`), with `~` when
+    it is equal once floats are rounded to 1e-3; `pairing` when every attribute's
+    values agree but not their combination into vertices; `tri` when the position
+    sets of the triangles with area differ (winding ignored - strips alternate it;
+    zero-area ones ignored - see solid_tris).
+
+    Sets, not lists: GC indexes each attribute pool separately and retail repeats a
+    vertex wherever a seam splits it, so order and multiplicity are encodings.
+    """
+    out = []
+    for k, name in enumerate(ATTR_ORDER):
+        a = {v[k] for v in m["verts"]}
+        b = {v[k] for v in r["verts"]}
+        if a != b:
+            out.append(name + "~" if {_near(x) for x in a} == {_near(x) for x in b}
+                       else name)
+    if not out and set(m["verts"]) != set(r["verts"]):
+        out.append("pairing")
+    ta = {frozenset(v[0] for v in t) for t in solid_tris(m["tris"])}
+    tb = {frozenset(v[0] for v in t) for t in solid_tris(r["tris"])}
+    if ta != tb:
+        out.append("tri")
+    return out
+
+
+def geometry_vertices(buf, g):
+    """One entry point for either platform's Geometry."""
+    if g["native"] is not None:
+        return gc_native_vertices(buf, g)
+    if g["struct"] is None:
+        return None, "no struct"
+    return rw_generic_vertices(buf, g)
+
+
+def geom_verb(recs, args):
+    """Phase 3 item 1, read-only: are the mod's native MODLs and clump JSPs retail's
+    geometry, vertex value for vertex value?
+
+    MODL: each native occurrence (once per archive) against its twin_rel twin,
+    Geometry by Geometry in clump order. JSP: the mod's clumps grouped by stem and
+    concatenated in archive order - F32's alignment, plain clumps included, since a
+    stem mixes both - against retail's clump of that stem in the same archive, else
+    the retail clump named as the group's first part wherever twin_rel finds it -
+    `<level>0` on both sides, as F32 aligns them - for a mod-only archive reusing
+    a level's geometry (b1/b102.HOP's b101_sandy_boss_stage_gc_10). Not `<stem>0`:
+    jsp_stem strips every digit, and b101's collision mesh `..._gc_1` shares the
+    stem. Only stems holding a native clump are judged; the rest are not residue.
+
+    Every mod native Geometry is also checked against its own stub Struct (the
+    oracle): the triangles decoded must number what the stub declares, which the
+    decoder never reads - or fall short by zero-area ones only, which the twin
+    shows by having exactly as many triangles with area.
+
+    --tsv: one row per geometry (count = its distinct vertices), or per unit
+    (geometry `-`, count = geometries, or `mod vs retail` when those differ).
+    The stub's numVertices is NOT an oracle: it is not retail's vertex count
+    (king_neptune_bind.dff: stub 1,233, retail 1,369, both decodes 1,367 distinct).
+    """
+    if not os.path.isdir(GAME_ROOT) or not os.path.isdir(MOD_ROOT):
+        print("geom: an input tree is missing; see GAME_ROOT/MOD_ROOT", file=sys.stderr)
+        return 2
+
+    def read(root, rel):
+        with open(os.path.join(root, rel), "rb") as fh:
+            data = fh.read()
+        entries = parse_entries(data)
+        err = check_scan(data, rel, entries)
+        if err:
+            raise ValueError(err)
+        return data, entries
+
+    retail_cache = {}
+
+    def retail(rel):
+        """[(pair, payload)] of one retail archive, every entry in table order: a
+        truncated name can carry a collision mesh AND a clump (jf/jf04.HOP)."""
+        if rel not in retail_cache:
+            data, entries = read(GAME_ROOT, rel)
+            retail_cache[rel] = [(f"{t}:{n}", payload(data, off, size))
+                                 for t, n, off, size in entries if t in ("MODL", "JSP ")]
+        return retail_cache[rel]
+
+    def retail_clump(rel, pair):
+        return next((b for p, b in retail(rel) if p == pair and b
+                     and jsp_shape(b)[0] in ("jsp-clump", "jsp-clump-native")), None)
+
+    oracle = Counter()
+
+    def decode(buf, mod_side):
+        """[(stub numTriangles | None, decoded | None, reason)] for one clump."""
+        out = []
+        for g in geometry_list(buf):
+            v, why = geometry_vertices(buf, g)
+            stub = (struct.unpack_from("<I", buf, g["struct"] + 16)[0]
+                    if mod_side and g["native"] is not None and g["struct"] is not None
+                    else None)
+            out.append((stub, v, why))
+        return out
+
+    def tally(mod_geoms, rets=None):
+        """The oracle, once per mod native geometry, with its twin when paired."""
+        for i, (stub, m, _why) in enumerate(mod_geoms):
+            if stub is None:
+                continue
+            if m is None:
+                oracle["refused (not decoded)"] += 1
+                continue
+            if m.get("extra"):
+                oracle["(parsed with the extra byte)"] += 1
+            r = rets[i][1] if rets else None
+            if len(m["tris"]) == stub:
+                oracle["equal"] += 1
+            elif len(m["tris"]) > stub:
+                oracle["over"] += 1
+            elif r is None:
+                oracle["short, no twin to explain"] += 1
+            elif len(solid_tris(m["tris"])) == len(solid_tris(r["tris"])):
+                oracle["short by zero-area only"] += 1
+            else:
+                oracle["short, unexplained"] += 1
+
+    geo = {"MODL": Counter(), "JSP ": Counter()}
+    occ = {"MODL": Counter(), "JSP ": Counter()}
+    detail = []
+
+    def judge(fam, rel, name, mods, rets):
+        """Per-geometry verdicts for one aligned pair; returns the unit's verdict."""
+        if len(mods) != len(rets):
+            tally(mods)
+            geo[fam]["geom-count-differs"] += len(mods)
+            detail.append(f"{fam.strip()}\t{rel}\t{name}\t-\t{len(mods)} vs {len(rets)}\t"
+                          f"geom-count-differs")
+            return "geom-count-differs"
+        tally(mods, rets)
+        worst = "exact"
+        for i, ((_s, m, mwhy), (_t, r, rwhy)) in enumerate(zip(mods, rets)):
+            if m is None or r is None:
+                v = f"refused:{'mod' if m is None else 'retail'}:{mwhy or rwhy}"
+                worst = "refused"
+            else:
+                d = geometry_diff(m, r)
+                v = "exact" if not d else "differs:" + ",".join(d)
+                if d and worst == "exact":
+                    worst = "differs"
+            geo[fam][v] += 1
+            detail.append(f"{fam.strip()}\t{rel}\t{name}\t{i}\t"
+                          f"{len(set(m['verts'])) if m else '-'}\t{v}")
+        return worst
+
+    base_of = base_index(recs)
+    todo = sorted((r for r in recs.values() if r["tree"] == "mod" and is_valid(r)),
+                  key=lambda r: r["rel"])
+    try:
+        for rec in todo:
+            rel = rec["rel"]
+            data, entries = read(MOD_ROOT, rel)
+            seen = set()
+            groups = defaultdict(list)       # JSP stem -> concatenated geometries
+            native_stems, first_name = set(), {}
+            for t, n, off, size in entries:
+                pair = f"{t}:{n}"
+                if t not in ("MODL", "JSP "):
+                    continue
+                first = pair not in seen
+                seen.add(pair)
+                buf = payload(data, off, size)
+                if t == "JSP ":
+                    # Every entry, not once per name: a level's parts can share one
+                    # name truncated to 31 characters (db/db01.HOP ships 135
+                    # geometries as `db01_dream_bubble_spongebobs_dr` entries), and
+                    # jsp_verb's F32 alignment reads them all. The count stays
+                    # once per archive, as classify's.
+                    cls = jsp_shape(buf)[0] if buf else "empty"
+                    if cls in ("jsp-clump", "jsp-clump-native"):
+                        groups[jsp_stem(n)].extend(decode(buf, True))
+                        first_name.setdefault(jsp_stem(n), n)
+                    if cls == "jsp-clump-native":
+                        native_stems.add(jsp_stem(n))
+                        occ["JSP "]["native"] += first
+                    continue
+                if not first:
+                    continue
+                if not buf or not any(s == RW_NATIVE_DATA_PLG
+                                      for _d, s, _l, _o, _p in rw_sections(buf)):
+                    continue
+                mods = decode(buf, True)
+                rr = twin_rel(rel, base_of.get(pair))
+                rbuf = next((b for p, b in retail(rr) if p == pair), None) if rr else None
+                if rbuf is None:
+                    tally(mods)
+                    occ["MODL"]["no-twin"] += 1
+                    detail.append(f"MODL\t{rel}\t{n}\t-\t{len(mods)}\tno-twin")
+                    continue
+                occ["MODL"][judge("MODL", rel, n, mods, decode(rbuf, False))] += 1
+            groups = {k: v for k, v in groups.items() if k in native_stems}
+            if groups and os.path.exists(os.path.join(GAME_ROOT, rel)):
+                for key, rbuf in retail(rel):
+                    t, n = key.split(":", 1)
+                    if t != "JSP " or not rbuf or jsp_shape(rbuf)[0] not in (
+                            "jsp-clump", "jsp-clump-native"):
+                        continue
+                    mods = groups.pop(jsp_stem(n), None)
+                    if mods is not None:
+                        occ["JSP "]["stem:" + judge("JSP ", rel, n, mods,
+                                                    decode(rbuf, False))] += 1
+            for stem, mods in sorted(groups.items()):
+                pair = f"JSP :{first_name[stem]}"
+                rr = twin_rel(rel, base_of.get(pair))
+                rbuf = retail_clump(rr, pair) if rr else None
+                if rbuf is None:
+                    tally(mods)
+                    occ["JSP "]["stem:no-twin"] += 1
+                    detail.append(f"JSP\t{rel}\t{stem}\t-\t{len(mods)}\tno-twin")
+                    continue
+                occ["JSP "]["stem:" + judge("JSP ", rel, f"{pair[5:]} @ {rr}", mods,
+                                            decode(rbuf, False))] += 1
+    except ValueError as ex:
+        print(f"geom: {ex}", file=sys.stderr)
+        return 2
+
+    for fam, label in (("MODL", "MODL native occurrences"),
+                       ("JSP ", "JSP native clumps (stem = a retail clump)")):
+        print(f"geom: {label}")
+        for k, c in sorted(occ[fam].items(), key=lambda kv: (-kv[1], kv[0])):
+            print(f"   {k:28s} {c:>6}")
+        print("   geometries:")
+        for k, c in sorted(geo[fam].items(), key=lambda kv: (-kv[1], kv[0])):
+            print(f"     {k:40s} {c:>6}")
+        print()
+    print("oracle (mod triangles decoded vs its own stub's numTriangles):")
+    for k, c in sorted(oracle.items(), key=lambda kv: (-kv[1], kv[0])):
+        print(f"   {k:28s} {c:>6}")
+    print("NOTE: sets, bit-exact; '~' = equal at 1e-3; triangles with area only, "
+          "winding ignored.")
+
+    if args.tsv:
+        path = os.path.abspath(args.tsv)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("family\tmod_rel\tname\tgeometry\tcount\tverdict\n")
+            for row in detail:
+                fh.write(row + "\n")
+        print(f"\ntsv: {path} ({len(detail)} rows)")
+    return 1 if (oracle["over"] or oracle["short, unexplained"]
+                 or oracle["refused (not decoded)"]) else 0
 
 
 # --------------------------------------------------- RWTX transcode (Phase 3.1)
@@ -3347,6 +3813,81 @@ def selftest():
           f"{'element-wise equal' if ok else 'MISMATCH'}")
     bad += 0 if ok else 1
 
+    # Phase 3 item 1, the geometry decoders. The mod's native payload keeps a
+    # 40-byte stub Struct the GC decoder never reads; on this model (no UV seams)
+    # its numVertices / numTriangles equal retail's and both decodes land on them.
+    # Only numTriangles is an oracle in general - see geom_verb.
+    decoded = {}
+    for side, root in (("mod", MOD_ROOT), ("retail", GAME_ROOT)):
+        with open(os.path.join(root, "b1", "b101.HOP"), "rb") as fh:
+            d = fh.read()
+        buf = next((payload(d, off, size) for t, n, off, size in parse_entries(d)
+                    if t == "MODL" and n == "newscaster_bind.dff"), None)
+        got = []
+        for g in geometry_list(buf or b""):
+            v, why = geometry_vertices(buf, g)
+            decoded.setdefault(side, []).append(v)
+            got.append(why or (len(set(v["verts"])), len(v["tris"])))
+        ok = got == [(12, 10), (29, 27)]
+        print(f"  [{'ok' if ok else 'FAIL'}] geometry decode, {side} newscaster_bind: "
+              f"(distinct verts, tris) {got} - want the stub's [(12, 10), (29, 27)]")
+        bad += 0 if ok else 1
+
+    # Measured 2026-09-24: this pair is the same geometry bit for bit. The nudged
+    # copy proves the comparator can say otherwise - an always-[] one passes the first.
+    pairs = list(zip(decoded.get("mod") or [], decoded.get("retail") or []))
+    diffs = [geometry_diff(m, r) for m, r in pairs if m and r]
+    nudged = None
+    if pairs and pairs[0][0]:
+        m = pairs[0][0]
+        v0 = m["verts"][0]
+        moved = ((v0[0][0] + 0.5,) + v0[0][1:],) + v0[1:]
+        nudged = geometry_diff({"verts": [moved if v == v0 else v for v in m["verts"]],
+                                "tris": m["tris"]}, pairs[0][1])
+    ok = diffs == [[], []] and nudged == ["pos"]
+    print(f"  [{'ok' if ok else 'FAIL'}] geometry values vs retail: {diffs} "
+          f"(want [[], []]); one moved vertex reads {nudged} (want ['pos'])")
+    bad += 0 if ok else 1
+
+    # F32 at value level (measured 2026-09-24): the same stem's 296 geometries,
+    # decoded from the mod's native clumps in archive order, are retail's bit for
+    # bit. A decoder regression reads here as a count of differing geometries.
+    def _clump_geoms(path, want):
+        with open(path, "rb") as fh:
+            d = fh.read()
+        out = []
+        for t, n, off, size in parse_entries(d):
+            buf = payload(d, off, size)
+            if t == "JSP " and want(n) and jsp_shape(buf)[0].startswith("jsp-clump"):
+                out.extend(geometry_vertices(buf, g)[0] for g in geometry_list(buf))
+        return out
+
+    mg = _clump_geoms(os.path.join(MOD_ROOT, "hb", "hb01.HOP"),
+                      lambda n: jsp_stem(n) == "hb01_hub_all_ext")
+    rg = _clump_geoms(os.path.join(GAME_ROOT, "hb", "hb01.HOP"),
+                      lambda n: n == "hb01_hub_all_ext0")
+    off_ = sum(1 for m, r in zip(mg, rg) if not m or not r or geometry_diff(m, r))
+    ok = len(mg) == len(rg) == 296 and not off_
+    print(f"  [{'ok' if ok else 'FAIL'}] JSP split-link at value level: {len(mg)} vs "
+          f"{len(rg)} geometries, {off_} differing")
+    bad += 0 if ok else 1
+
+    # Refuse, never guess: a primitive other than a strip is not decoded. One
+    # position, one strip opcode swapped for 0x90 (GX triangles).
+    body = struct.pack(">hhii", 0, 0, 0, 1) + struct.pack(">iBBBB", 32, 9, 12, 2, 0)
+    body += struct.pack(">ii", 0, 32)
+    dl = bytes([0x90, 0, 3, 0, 0, 0]).ljust(32, b"\0") + bytes(12).ljust(32, b"\0")
+    nat = struct.pack("<III", GC_NATIVE, 12 + 8 + 8, len(dl)) + body + dl
+    struct_sec = struct.pack("<III", RW_STRUCT, len(nat), RW_VERSION_GC) + nat
+    fake = (struct.pack("<III", RW_PLATFORM_050E, 20, RW_VERSION_GC)
+            + struct.pack("<IIIII", 1, 1, 3, 3, 0)
+            + struct.pack("<III", RW_NATIVE_DATA_PLG, len(struct_sec), RW_VERSION_GC)
+            + struct_sec)
+    got = gc_native_vertices(fake, {"binmesh": 0, "native": 32, "struct": None})
+    ok = got == (None, "display list does not parse")
+    print(f"  [{'ok' if ok else 'FAIL'}] geometry refusal on a 0x90 list: {got}")
+    bad += 0 if ok else 1
+
     print("\nSELFTEST " + ("OK" if not bad else f"FAILED ({bad})"))
     return 1 if bad else 0
 
@@ -3515,7 +4056,7 @@ def main():
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("verb", nargs="?", default="report",
                     choices=["scan", "convert", "report", "residual", "verify",
-                             "compare", "classify", "rwtx", "sound", "jsp"])
+                             "compare", "classify", "rwtx", "sound", "jsp", "geom"])
     ap.add_argument("--selftest", action="store_true", help="validate the parser (Phase 0)")
     ap.add_argument("--force", action="store_true", help="redo even when unchanged")
     ap.add_argument("--archive", action="append", default=[], metavar="REL",
@@ -3526,7 +4067,7 @@ def main():
     ap.add_argument("--timeout", type=int, default=1800,
                     help="convert: seconds allowed per archive (default 1800)")
     ap.add_argument("--tsv", metavar="PATH",
-                    help="compare | classify | sound | jsp: write the per-row detail "
+                    help="compare | classify | sound | jsp | geom: write the per-row detail "
                          "to PATH (nothing is written without it)")
     ap.add_argument("--emit", metavar="DIR",
                     help="rwtx | sound: write the transcoded payloads and an index.tsv "
@@ -3570,6 +4111,7 @@ def main():
         "sound": lambda: (sound_transcode_verb if args.emit or args.oracle
                           else sound_verb)(recs, args),
         "jsp": lambda: jsp_verb(recs, args),
+        "geom": lambda: geom_verb(recs, args),
         "report": lambda: view_report(recs) or 0,
         "residual": lambda: view_residual(recs) or 0,
     }
