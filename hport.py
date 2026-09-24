@@ -16,7 +16,9 @@ Phases: 0 = scan/report/selftest, 1 = convert, 3 = compare + classify + sound +
 """
 import argparse
 import array
+import hashlib
 import json
+import math
 import os
 import struct
 import subprocess
@@ -428,8 +430,8 @@ def view_residual(recs):
 # that escapes becomes one marked-failed archive instead of a hung sweep.
 
 
-def driver_sig(rwtx_dir=None):
-    """The inputs a record was produced from, as "<size>:<mtime>[|rwtx:...]".
+def driver_sig(rwtx_dir=None, sound_dir=None):
+    """The inputs a record was produced from, as "<size>:<mtime>[|rwtx:...][|sound:...]".
 
     Without the driver half, the resume check cannot see a rebuilt converter: the
     source archive is unchanged, so a record written by the *previous* binary still
@@ -439,24 +441,26 @@ def driver_sig(rwtx_dir=None):
     The --rwtx half is the same argument one step further out: re-emitting the
     payloads changes what the driver writes without touching the driver binary or
     the source, so without it a re-emit would be invisible and the tree would keep
-    an older transcode forever.
+    an older transcode forever. --sound's index is the same argument again.
     """
     try:
         st = os.stat(DRIVER)
         sig = f"{st.st_size}:{int(st.st_mtime)}"
     except OSError:
         sig = ""
-    if rwtx_dir is None:
-        return sig
-    try:
-        st = os.stat(os.path.join(rwtx_dir, "index.tsv"))
-    except OSError:
-        return sig + "|rwtx:missing"
-    return f"{sig}|rwtx:{st.st_size}:{int(st.st_mtime)}"
+    for tag, d in (("rwtx", rwtx_dir), ("sound", sound_dir)):
+        if d is None:
+            continue
+        try:
+            st = os.stat(os.path.join(d, "index.tsv"))
+            sig += f"|{tag}:{st.st_size}:{int(st.st_mtime)}"
+        except OSError:
+            sig += f"|{tag}:missing"
+    return sig
 
 
 def convert_log_era(rec):
-    """True when the driver actually received --rwtx for this record.
+    """True when the driver actually received --rwtx or --sound for this record.
 
     Not the same as "rwtx_dir is set", and the difference is not academic:
     convert_archive records the requested directory but passes it to the driver
@@ -466,7 +470,7 @@ def convert_log_era(rec):
     mislabels exactly that record - which is also the one record that can make
     convert's resume treat a never-done conversion as fresh.
     """
-    return bool(rec.get("rwtx_dir")) and not rec.get("residue_only")
+    return bool(rec.get("rwtx_dir") or rec.get("sound_dir")) and not rec.get("residue_only")
 
 
 def load_convert_log(rwtx=None, residue_only=None):
@@ -551,7 +555,7 @@ def rwtx_index_counts(rwtx_dir):
     return counts
 
 
-def convert_archive(rel, timeout, residue_only, rwtx_dir=None, outdir=OUTDIR):
+def convert_archive(rel, timeout, residue_only, rwtx_dir=None, outdir=OUTDIR, sound_dir=None):
     """Run the driver on one archive. Returns a log record; never raises.
 
     `outdir` exists for the gate, which converts its sample into a scratch tree:
@@ -568,11 +572,14 @@ def convert_archive(rel, timeout, residue_only, rwtx_dir=None, outdir=OUTDIR):
     # to disbelieve, and what could make convert's resume treat an undone conversion
     # as fresh. Keep the two uses derived from one value so they cannot drift again.
     effective_rwtx = rwtx_dir if not residue_only else None
+    effective_sound = sound_dir if not residue_only else None
     rec = {"key": key, "rel": rel, "in_path": src,
            "out_path": None if residue_only else out, "residue_only": residue_only,
-           "driver_sig": driver_sig(effective_rwtx)}
+           "driver_sig": driver_sig(effective_rwtx, effective_sound)}
     if rwtx_dir is not None:
         rec["rwtx_dir"] = rwtx_dir
+    if sound_dir is not None:
+        rec["sound_dir"] = sound_dir
     try:
         st = os.stat(src)
         rec["src_size"] = st.st_size
@@ -587,6 +594,8 @@ def convert_archive(rel, timeout, residue_only, rwtx_dir=None, outdir=OUTDIR):
     cmd = [DRIVER, "--in", src, "--out", out] + (["--dry-run"] if residue_only else [])
     if effective_rwtx is not None:
         cmd += ["--rwtx", effective_rwtx]
+    if effective_sound is not None:
+        cmd += ["--sound", effective_sound]
     try:
         # utf-8 + replace: the JSON line is ASCII by construction, but a crash can
         # put anything on stderr, and a decode error here would escape as a raise.
@@ -642,18 +651,20 @@ def convert(args, recs):
         return 2
 
     rwtx_dir = os.path.abspath(args.rwtx) if args.rwtx else None
-    if rwtx_dir is not None and not args.residue_only and not os.path.isfile(
-            os.path.join(rwtx_dir, "index.tsv")):
-        print(f"convert: --rwtx has no index.tsv: {rwtx_dir}\n"
-              f"  emit it with: python hport.py rwtx --emit {rwtx_dir}",
-              file=sys.stderr)
-        return 2
-
-    expected = (rwtx_index_counts(rwtx_dir)
-                if rwtx_dir is not None and not args.residue_only else Counter())
-    # The signature convert_archive records - it never hands a dry run --rwtx, so
-    # neither may the comparison, or a `--residue-only --rwtx` run never resumes.
-    sig = driver_sig(None if args.residue_only else rwtx_dir)
+    sound_dir = os.path.abspath(args.sound) if args.sound else None
+    expected = Counter()
+    for flag, d in (("rwtx", rwtx_dir), ("sound", sound_dir)):
+        if d is None or args.residue_only:
+            continue
+        if not os.path.isfile(os.path.join(d, "index.tsv")):
+            print(f"convert: --{flag} has no index.tsv: {d}\n"
+                  f"  emit it with: python hport.py {flag} --emit {d}",
+                  file=sys.stderr)
+            return 2
+        expected.update(rwtx_index_counts(d))
+    # The signature convert_archive records - it never hands a dry run --rwtx or
+    # --sound, so neither may the comparison, or a dry run with them never resumes.
+    sig = driver_sig() if args.residue_only else driver_sig(rwtx_dir, sound_dir)
     n_ok = n_failed = n_skipped = leftover_occurrences = 0
     for rel, _rec in targets:
         try:
@@ -672,12 +683,13 @@ def convert(args, recs):
             print(f"  = {rel} (unchanged)")
             continue
 
-        entry = convert_archive(rel, args.timeout, args.residue_only, rwtx_dir)
+        entry = convert_archive(rel, args.timeout, args.residue_only, rwtx_dir,
+                                sound_dir=sound_dir)
         want = expected.get(rel, 0)
         if entry.get("status") != "failed" and entry.get("rwtx_overrides") != want:
             entry["status"] = "failed"
-            entry["error"] = (f"rwtx: {entry.get('rwtx_overrides')} overrides applied, "
-                              f"{want} emitted for this archive")
+            entry["error"] = (f"overrides: {entry.get('rwtx_overrides')} applied, "
+                              f"{want} emitted for this archive (--rwtx + --sound)")
         append_convert_log(entry)
         leftover_occurrences += entry.get("leftover_occurrences") or 0
         if entry.get("status") == "failed":
@@ -1228,6 +1240,242 @@ def sndi_gc_bytes(row):
     return (struct.unpack_from(">I", row, 4)[0] + 1) // 2
 
 
+# Phase 3.2. A sound payload is headerless on both platforms (F28); its SNDI row
+# is its only description, and the row names its payload by assetID - the `Sound`
+# field, GC +96 big-endian, Xbox +24 little-endian (F40). The Xbox row's first 20
+# bytes are a WAVEFORMATEX; retail uses two of its tags.
+SND_KINDS = ("SND ", "SNDS")
+XBOX_PCM = 1
+XBOX_ADPCM = 105            # 0x69: mono blocks of 36 bytes, 64 samples each (F42)
+XADPCM_BLOCK = 36
+XADPCM_SAMPLES = 64
+DSP_HEADER = 0x60           # the standard .dsp file header, == the GC row's first 96 bytes
+
+
+def sndi_rows_by_id(data):
+    """{sound assetID: row} over an archive's SNDI tables.
+
+    SND and SNDS rows first, then CIN rows for any id still unnamed: a CIN row is
+    the only description of 51 SNDS payloads - cutscene audio - and fits every one
+    of them; the other 5 CIN rows name no payload in their archive (F40).
+    """
+    out = {}
+    for e in parse_ahdr(data):
+        if e["type"] != "SNDI":
+            continue
+        parsed = sndi_layout(payload(data, e["off"], e["size"]) or b"")
+        if parsed is None:
+            continue
+        layout, ns, nss, _ncin, rows = parsed
+        fmt, at = (">I", 96) if layout == "gc-table" else ("<I", 24)
+        for row in rows[:ns + nss]:
+            out[struct.unpack_from(fmt, row, at)[0]] = row
+        for row in rows[ns + nss:]:
+            out.setdefault(struct.unpack_from(fmt, row, at)[0], row)
+    return out
+
+
+def dsp_body(row, raw):
+    """(adpcm, headers_stripped, bytes_missing) for a GC payload and its row.
+
+    74 of the mod's payloads are whole .dsp files: one to three copies of a 0x60
+    header byte-identical to their own row come first, then the frames. A copy is
+    stripped only when it equals the row - never on a guess - and after stripping
+    every payload's first frame header equals the row's pred_scale (5,621/5,621).
+    Some end 1-6 bytes short of their last frame; the missing nibbles decode as 0.
+
+    None when the row does not describe the payload: the first frame header must be
+    the row's pred_scale and no frame may name a coefficient pair past the eighth.
+    A row borrowed from another archive can describe a different sound under the
+    same id - Teeter_fruit's does, in 13 archives - and decoding through it would
+    be noise, so it is refused rather than guessed.
+    """
+    n = 0
+    while raw and raw[:DSP_HEADER] == row[:DSP_HEADER]:
+        raw = raw[DSP_HEADER:]
+        n += 1
+    need = (struct.unpack_from(">I", row, 0)[0] + 13) // 14 * 8
+    short = max(0, need - len(raw))
+    body = raw + bytes(short)
+    if need and (body[0] != struct.unpack_from(">H", row, 62)[0] & 0xFF
+                 or any(body[f] >> 4 > 7 for f in range(0, need, 8))):
+        return None
+    return body, n, short
+
+
+def dsp_decode(row, raw):
+    """GameCube DSP-ADPCM -> exactly num_samples int16s, from the row's own state.
+
+    8-byte frames: a header byte (coefficient pair << 4 | scale exponent), then 14
+    signed nibbles, high nibble first. History starts at the row's yn1/yn2.
+    None when the row does not describe the payload (dsp_body).
+    """
+    fit = dsp_body(row, raw)
+    if fit is None:
+        return None
+    body = fit[0]
+    nsamp = struct.unpack_from(">I", row, 0)[0]
+    coefs = struct.unpack_from(">16h", row, 28)
+    h1, h2 = struct.unpack_from(">hh", row, 64)
+    out = [0] * nsamp
+    k = 0
+    for f in range(0, (nsamp + 13) // 14 * 8, 8):
+        hdr = body[f]
+        scale = 1 << (hdr & 0xF)
+        c1 = coefs[2 * (hdr >> 4)]
+        c2 = coefs[2 * (hdr >> 4) + 1]
+        for b in body[f + 1:f + 8]:
+            for nib in (b >> 4, b & 0xF):
+                if k == nsamp:
+                    break
+                if nib >= 8:
+                    nib -= 16
+                s = (((nib * scale) << 11) + 1024 + c1 * h1 + c2 * h2) >> 11
+                s = -32768 if s < -32768 else 32767 if s > 32767 else s
+                out[k] = s
+                k += 1
+                h2, h1 = h1, s
+    return out
+
+
+IMA_STEP = (
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50,
+    55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279,
+    307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282,
+    1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871,
+    5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818,
+    18500, 20350, 22385, 24623, 27086, 29794, 32767)
+IMA_INDEX = (-1, -1, -1, -1, 2, 4, 6, 8)
+
+
+def xadpcm_decode(buf, nsamp=None):
+    """Xbox ADPCM (mono) -> int16s. Written from retail's bytes (F42).
+
+    A 36-byte block is `<h` sample, `B` step index, a pad byte, then 32 bytes of
+    nibbles, low nibble first. Its 64 samples are the header sample and the first
+    63 nibbles - the 64th nibble is never played. That reading is the oracle's,
+    not an assumption: against the mod's DSP decode of the same sounds it scores
+    22-26 dB, and 64 nibbles per block scores 3-10 (sp/spsb.HOP, sp/spsc.HOP).
+    """
+    out = []
+    for b0 in range(0, len(buf) - XADPCM_BLOCK + 1, XADPCM_BLOCK):
+        pred, idx = struct.unpack_from("<hB", buf, b0)
+        idx = min(idx, 88)
+        out.append(pred)
+        for i in range(63):
+            byte = buf[b0 + 4 + (i >> 1)]
+            n = byte >> 4 if i & 1 else byte & 0xF
+            st = IMA_STEP[idx]
+            d = st >> 3
+            if n & 1:
+                d += st >> 2
+            if n & 2:
+                d += st >> 1
+            if n & 4:
+                d += st
+            pred = pred - d if n & 8 else pred + d
+            pred = -32768 if pred < -32768 else 32767 if pred > 32767 else pred
+            idx = min(88, max(0, idx + IMA_INDEX[n & 7]))
+            out.append(pred)
+    return out if nsamp is None else out[:nsamp]
+
+
+def xadpcm_encode(pcm):
+    """int16s -> Xbox ADPCM, the inverse of xadpcm_decode's reading (F43).
+
+    Each block opens on the exact sample it starts at (the header sample is played
+    as-is), carries the step index over from the previous block, and codes the
+    next 63 greedily, tracking the decoder's own reconstruction so error does not
+    accumulate. The unplayed 64th nibble is 0; a short last block pads with 0.
+    """
+    out = bytearray()
+    idx = 0
+    for b0 in range(0, len(pcm), XADPCM_SAMPLES):
+        blk = pcm[b0:b0 + XADPCM_SAMPLES]
+        blk = blk + [0] * (XADPCM_SAMPLES - len(blk))
+        pred = blk[0]
+        out += struct.pack("<hBx", pred, idx)
+        nibs = []
+        for x in blk[1:]:
+            st = IMA_STEP[idx]
+            diff = x - pred
+            n = 8 if diff < 0 else 0
+            diff = -diff if diff < 0 else diff
+            d = st >> 3
+            if diff >= st:
+                n |= 4
+                diff -= st
+                d += st
+            if diff >= st >> 1:
+                n |= 2
+                diff -= st >> 1
+                d += st >> 1
+            if diff >= st >> 2:
+                n |= 1
+                d += st >> 2
+            pred = pred - d if n & 8 else pred + d
+            pred = -32768 if pred < -32768 else 32767 if pred > 32767 else pred
+            idx = min(88, max(0, idx + IMA_INDEX[n & 7]))
+            nibs.append(n)
+        nibs.append(0)
+        out += bytes(nibs[i] | (nibs[i + 1] << 4) for i in range(0, 64, 2))
+    return bytes(out)
+
+
+def xbox_sound_samples(row, buf):
+    """An Xbox row's payload as int16s: PCM16 read directly, 0x69 decoded; else None."""
+    tag = struct.unpack_from("<h", row, 0)[0]
+    if tag == XBOX_PCM:
+        return list(struct.unpack(f"<{len(buf) // 2}h", buf[:len(buf) // 2 * 2]))
+    if tag == XBOX_ADPCM:
+        return xadpcm_decode(buf)
+    return None
+
+
+def sound_size(row, tag):
+    """The Xbox payload length for a GC row's num_samples under `tag`."""
+    nsamp = struct.unpack_from(">I", row, 0)[0]
+    if tag == XBOX_PCM:
+        return 2 * nsamp
+    return (nsamp + XADPCM_SAMPLES - 1) // XADPCM_SAMPLES * XADPCM_BLOCK
+
+
+def xbox_sndi_row(row, tag):
+    """One 44-byte Xbox entry (vendor AssetSNDI_XBOX.cs:17-29) for a GC row.
+
+    The WAVEFORMATEX half is retail's own values, the only two shapes it ships
+    (F41): PCM `1,1,rate,2·rate,2,16,0,0`, ADPCM `105,1,rate,⌊36·rate/64⌋,36,4,2,64`.
+    Flags bit 0 is the GC Loop flag. The Xbox row has no loop points - 561 of the
+    mod's 562 loops start at the first sample and lose nothing; the other is flagged.
+    """
+    nsamp, _nib, rate, loop = struct.unpack_from(">IIIH", row, 0)
+    sid = struct.unpack_from(">I", row, 96)[0]
+    if tag == XBOX_PCM:
+        fmt = (XBOX_PCM, 1, rate, 2 * rate, 2, 16, 0, 0)
+    else:
+        fmt = (XBOX_ADPCM, 1, rate, rate * XADPCM_BLOCK // XADPCM_SAMPLES, XADPCM_BLOCK, 4,
+               2, XADPCM_SAMPLES)
+    return struct.pack("<hhiihhhhiIIi8x", *fmt, sound_size(row, tag), sid,
+                       1 if loop else 0, 0)
+
+
+def build_xbox_sndi(gc_buf, tag_of):
+    """A GC SNDI table rewritten as retail's dialect: `<iii` counts, then one 44-byte
+    row per GC row in the same order (SND, SNDS, CIN). `tag_of(sound_id)` says how
+    that sound's payload is encoded; the row's dataSize follows from it."""
+    _layout, ns, nss, ncin, rows = sndi_layout(gc_buf)
+    return struct.pack("<iii", ns, nss, ncin) + b"".join(
+        xbox_sndi_row(r, tag_of(struct.unpack_from(">I", r, 96)[0])) for r in rows)
+
+
+def snr_db(got, ref):
+    """10·log10(|ref|² / |got − ref|²) over the common length; 99 when identical."""
+    n = min(len(got), len(ref))
+    sig = sum(x * x for x in ref[:n])
+    err = sum((a - b) ** 2 for a, b in zip(got[:n], ref[:n]))
+    return 99.0 if err == 0 else 10 * math.log10(max(sig, 1) / err)
+
+
 def jsp_stem(name):
     """`hb01_hub_all_ext1` -> `hb01_hub_all_ext`.
 
@@ -1521,6 +1769,7 @@ def sound_verb(recs, args):
     detail = []
     n_mod = n_out = n_base = 0
     bytes_diff = bytes_seen = 0
+    out_swept = 0       # out/ tables already in retail's dialect (Phase 3.2's sweep)
 
     for rec in todo:
         rel = rec["rel"]
@@ -1584,7 +1833,10 @@ def sound_verb(recs, args):
         o_raw = sndi_of(out) if out else None
         if o_raw is not None:
             n_out += 1
-            if len(o_raw) == len(raw):
+            o_parsed = sndi_layout(o_raw)
+            if o_parsed and o_parsed[0] == "xbox-table":
+                out_swept += 1
+            elif len(o_raw) == len(raw):
                 bytes_seen += len(raw)
                 for i in range(len(raw)):
                     if raw[i] != o_raw[i]:
@@ -1630,6 +1882,9 @@ def sound_verb(recs, args):
               f"({100.0 * bytes_diff / bytes_seen:.3f}%)")
         for name, c in fields.most_common(8):
             print(f"     {name:26s} {c:>6} bytes")
+    elif out_swept:
+        print(f"   none to attribute: {out_swept} of {n_out} out/ tables are already xbox-table "
+              f"(sound --emit + convert --sound); F30 describes an un-swept output")
     else:
         print("   no comparable out/ payload found")
 
@@ -1644,6 +1899,305 @@ def sound_verb(recs, args):
         print(f"\ntsv: {path} ({len(detail)} rows)")
     return 0
 
+
+def pcm16(samples):
+    """int16s -> little-endian PCM16 bytes, whatever the host order."""
+    a = array.array("h", samples)
+    if sys.byteorder == "big":
+        a.byteswap()
+    return a.tobytes()
+
+
+def retail_snd_budget(recs):
+    """(bytes, rel): the most in-RAM sound one retail archive carries (F44).
+
+    A `SND ` payload is loaded with its archive; an `SNDS` one is streamed, so only
+    SND counts. The budget is read from retail every run rather than written down:
+    it is a property of the tree, and 4.07 MiB (rb/rb03.HOP) is what it reads today.
+    """
+    best = (0, "")
+    for r in recs.values():
+        if r["tree"] != "base" or not is_valid(r):
+            continue
+        with open(os.path.join(GAME_ROOT, r["rel"]), "rb") as fh:
+            data = fh.read()
+        best = max(best, (sum(e["size"] for e in parse_ahdr(data) if e["type"] == "SND "),
+                          r["rel"]))
+    return best
+
+
+def snd_ram_bytes(data, row_for):
+    """What an archive's `SND ` payloads would weigh in RAM as PCM16."""
+    total = 0
+    for e in parse_ahdr(data):
+        row = row_for(e["id"]) if e["type"] == "SND " else None
+        if row is not None:
+            total += sound_size(row, XBOX_PCM)
+    return total
+
+
+def sound_transcode_verb(recs, args):
+    """Phase 3.2 verb: `sound --emit DIR` writes the transcodes, `--oracle` checks them.
+
+    Every sound leaves as retail's own vocabulary (F41): PCM16 - the exact decode of
+    the DSP-ADPCM - except the `SND ` of an archive whose PCM would exceed the most
+    in-RAM sound any retail archive carries, which leaves as Xbox ADPCM (0x69, the
+    only other format retail ships). The decision is the user's (2026-09-23): lossy
+    only where the budget forces it. Each archive's SNDI is rewritten as retail's
+    dialect describing its new payloads, by assetID, so a table and its payloads
+    cannot disagree.
+
+    A payload's row is its own archive's when it has one, else the one distinct row
+    any other mod archive gives that id; with none, or two that differ, it is
+    refused and keeps its GameCube bytes - no row anywhere describes it (F40).
+    index.tsv is the driver's (`mod_rel, asset_id, payload`); flags.tsv lists what
+    the run has to look at.
+    """
+    if not os.path.isdir(MOD_ROOT):
+        print(f"sound: input tree missing: {MOD_ROOT}", file=sys.stderr)
+        return 2
+    emit = os.path.abspath(args.emit) if args.emit else None
+    budget, budget_rel = retail_snd_budget(recs)
+    mods = sorted(r["rel"] for r in recs.values() if r["tree"] == "mod" and is_valid(r))
+
+    def read(root, rel):
+        with open(os.path.join(root, rel), "rb") as fh:
+            return fh.read()
+
+    # Pass 1: every row and every payload by assetID, across the mod.
+    rows_of = defaultdict(set)      # sound id -> the distinct GC rows naming it
+    kind_at = {}                    # (rel, id) -> the payload's type code
+    local = {}                      # rel -> {id: row}
+    for rel in mods:
+        data = read(MOD_ROOT, rel)
+        err = check_scan(data, rel, parse_entries(data))
+        if err:
+            print(f"sound: {err}", file=sys.stderr)
+            return 2
+        local[rel] = sndi_rows_by_id(data)
+        for sid, row in local[rel].items():
+            rows_of[sid].add(row)
+        for e in parse_ahdr(data):
+            if e["type"] in SND_KINDS:
+                kind_at[(rel, e["id"])] = e["type"]
+    holders = defaultdict(set)
+    for rel, sid in kind_at:
+        holders[sid].add(rel)
+
+    def row_for(rel, sid):
+        if sid in local[rel]:
+            return local[rel][sid]
+        cands = rows_of.get(sid, ())
+        return next(iter(cands)) if len(cands) == 1 else None
+
+    over = {}
+    for rel in mods:
+        if any(k == "SND " for (r, _i), k in kind_at.items() if r == rel):
+            over[rel] = snd_ram_bytes(read(MOD_ROOT, rel), lambda i: row_for(rel, i)) > budget
+
+    def payload_tag(rel, sid):
+        return XBOX_ADPCM if kind_at[(rel, sid)] == "SND " and over.get(rel) else XBOX_PCM
+
+    # Pass 2: transcode, rebuild each SNDI. The same sound ships in many archives
+    # (5,607 payloads, 1,964 distinct row+bytes), so each distinct one is decoded
+    # and written once, under its content hash, and every index row names that file.
+    twins = []                      # (content key, rel, pair, row, tag), for --oracle
+    index, flags, checks = [], [], []
+    targets, refused, notes = Counter(), Counter(), Counter()
+    src_bytes = out_bytes = n_sndi = 0
+    done = {}                       # content key -> (published path, bytes if kept)
+    for rel in mods:
+        data = read(MOD_ROOT, rel)
+        ents = parse_ahdr(data)
+        rows_here = []              # (asset id, published path)
+        for e in ents:
+            if e["type"] not in SND_KINDS:
+                continue
+            sid, pair = e["id"], f"{e['type']}:{e['name']}"
+            row = row_for(rel, sid)
+            if row is None:
+                refused["no row anywhere" if not rows_of.get(sid)
+                        else "rows elsewhere disagree"] += 1
+                continue
+            raw = payload(data, e["off"], e["size"])
+            fit = dsp_body(row, raw)
+            if fit is None:
+                refused["row does not fit payload"] += 1
+                continue
+            _body, n_hdr, short = fit
+            notes["dsp header stripped"] += 1 if n_hdr else 0
+            notes["tail short, decoded as 0"] += 1 if short else 0
+            if sid not in local[rel]:
+                notes["row from another archive"] += 1
+            tag = payload_tag(rel, sid)
+            key = hashlib.sha1(bytes([tag]) + row + raw).hexdigest()
+            if key not in done:
+                pcm = dsp_decode(row, raw)
+                new = pcm16(pcm) if tag == XBOX_PCM else xadpcm_encode(pcm)
+                assert len(new) == sound_size(row, tag), (rel, pair)
+                path = os.path.join("by-content", key + ".bin")
+                if emit:
+                    os.makedirs(os.path.join(emit, "by-content"), exist_ok=True)
+                    with open(os.path.join(emit, path), "wb") as fh:
+                        fh.write(new)
+                if args.oracle:
+                    # Read back through its own Xbox row: PCM must be the decode to
+                    # the sample, ADPCM as close as 4 bits allow.
+                    back = xbox_sound_samples(xbox_sndi_row(row, tag), new)[:len(pcm)]
+                    checks.append(("pcm", back == pcm) if tag == XBOX_PCM
+                                  else ("adpcm", snr_db(back, pcm) if pcm else 99.0))
+                done[key] = (path, new if args.oracle and not emit else None)
+            targets[f"{e['type'].strip()}->{'pcm' if tag == XBOX_PCM else 'adpcm'}"] += 1
+            src_bytes += len(raw)
+            out_bytes += sound_size(row, tag)
+            if tag == XBOX_ADPCM:
+                flags.append((rel, str(sid), "adpcm-budget"))
+            rows_here.append((sid, done[key][0]))
+            twins.append((key, rel, pair, row, tag))
+
+        sndi = next((e for e in ents if e["type"] == "SNDI"), None)
+        graw = payload(data, sndi["off"], sndi["size"]) if sndi else None
+        parsed = sndi_layout(graw) if graw else None
+        if parsed and parsed[0] == "gc-table":
+            def tag_of(sid, rel=rel):
+                if (rel, sid) in kind_at:
+                    return payload_tag(rel, sid)
+                tags = {payload_tag(h, sid) for h in holders.get(sid, ())}
+                if len(tags) != 1:
+                    flags.append((rel, str(sid), "no-payload" if not tags else "mixed-tag"))
+                return tags.pop() if len(tags) == 1 else XBOX_PCM
+            new = build_xbox_sndi(graw, tag_of)
+            path = os.path.join(rel.replace("/", os.sep), f"{sndi['id']}.bin")
+            if emit:
+                os.makedirs(os.path.dirname(os.path.join(emit, path)), exist_ok=True)
+                with open(os.path.join(emit, path), "wb") as fh:
+                    fh.write(new)
+            rows_here.append((sndi["id"], path))
+            n_sndi += 1
+            for r in parsed[4]:
+                sid = struct.unpack_from(">I", r, 96)[0]
+                loop, _fmt, lstart = struct.unpack_from(">HHI", r, 12)
+                if loop and lstart != 2:
+                    flags.append((rel, str(sid), "loop-start-lost"))
+                if struct.unpack_from(">I", r, 8)[0] == 0:
+                    flags.append((rel, str(sid), "rate-0"))
+        index.extend((rel, str(sid), path) for sid, path in rows_here)
+
+    n_made = sum(targets.values())
+    print(f"sound: {n_made} payloads transcoded ({len(done)} distinct), "
+          f"{sum(refused.values())} refused; {n_sndi} SNDI tables rewritten as xbox-table")
+    print(f"  budget: {budget} B of in-RAM SND ({budget_rel}, retail's largest); "
+          f"{sum(over.values())} mod archive(s) over it -> their SND as Xbox ADPCM: "
+          + ", ".join(sorted(r for r, v in over.items() if v)))
+    print()
+    for k, v in sorted(targets.items()):
+        print(f"  {k:14s} {v:>6}")
+    for k, v in refused.most_common():
+        print(f"  ! {k:24s} {v:>6}  (GameCube bytes kept)")
+    for k, v in notes.most_common():
+        if v:
+            print(f"  - {k:26s} {v:>6}")
+    print(f"\n  payload bytes {src_bytes / 1048576:.1f} MiB -> {out_bytes / 1048576:.1f} MiB")
+    fl = Counter(reason for _r, _i, reason in set(flags))
+    if fl:
+        print("  flagged: " + ", ".join(f"{k} {v}" for k, v in fl.most_common()))
+
+    if args.oracle:
+        sound_oracle(recs, twins, checks, lambda key: (
+            done[key][1] if done[key][1] is not None else read(emit, done[key][0])))
+
+    if emit:
+        with open(os.path.join(emit, "index.tsv"), "w", encoding="utf-8") as fh:
+            fh.write("mod_rel\tasset_id\tpayload\n")
+            for row in index:
+                fh.write("\t".join(row) + "\n")
+        with open(os.path.join(emit, "flags.tsv"), "w", encoding="utf-8") as fh:
+            fh.write("mod_rel\tasset_id\treason\n")
+            for row in sorted(set(flags)):
+                fh.write("\t".join(row) + "\n")
+        print(f"\nemit: {emit} ({len(index)} index rows over {len(done) + n_sndi} files; "
+              f"index.tsv, flags.tsv)")
+    return 0
+
+
+def sound_oracle(recs, twins, checks, output_of):
+    """Every transcoded sound against its retail twin, decoded - the audio check.
+
+    The twin is twin_rel's, as for textures. It is comparable only at the mod's
+    own rate and length; anything else is counted, not scored - a resampled or
+    re-cut sound cannot be judged sample by sample. The output side is the emitted
+    bytes read back through their own Xbox row, not the decode that made them.
+    Retail archives are read once each, grouped, and a score is cached per
+    (content, twin): the same sound ships in dozens of archives.
+
+    Read the split, not only the median: an unchanged sound scores 20-60 dB (codec
+    noise), one the mod edited scores under 10, and nothing measured lands between.
+    """
+    pc = [ok for kind, ok in checks if kind == "pcm"]
+    ad = sorted(db for kind, db in checks if kind == "adpcm")
+    print()
+    print(f"round trip, per distinct output: pcm {sum(pc)}/{len(pc)} exact"
+          + (f"; adpcm median {ad[len(ad) // 2]:.1f} dB, min {ad[0]:.1f} dB over {len(ad)}"
+             if ad else ""))
+
+    base_of = base_index(recs, lambda a: a.startswith(SND_KINDS))
+    by_rr = defaultdict(list)
+    skip = Counter()
+    for key, rel, pair, row, tag in twins:
+        rr = twin_rel(rel, base_of.get(pair))
+        if rr is None:
+            skip["no retail twin"] += 1
+        else:
+            by_rr[rr].append((key, pair, row, tag))
+    scores = defaultdict(list)
+    cache = {}
+    for rr in sorted(by_rr):
+        with open(os.path.join(GAME_ROOT, rr), "rb") as fh:
+            d = fh.read()
+        rows = sndi_rows_by_id(d)
+        got = {}
+        for e in parse_ahdr(d):
+            k = f"{e['type']}:{e['name']}"
+            if e["type"] in SND_KINDS and k not in got and e["id"] in rows:
+                got[k] = (rows[e["id"]], payload(d, e["off"], e["size"]))
+        for key, pair, row, tag in by_rr[rr]:
+            ck = (key, rr, pair)
+            if ck not in cache:
+                cache[ck] = _twin_score(got.get(pair), row, tag, output_of(key))
+            v = cache[ck]
+            if isinstance(v, str):
+                skip[v] += 1
+            else:
+                scores["pcm" if tag == XBOX_PCM else "adpcm"].append(v)
+    n = sum(len(v) for v in scores.values())
+    print(f"oracle vs retail twin: {n} of {len(twins)} transcodes comparable")
+    print(f"  {'target':8s} {'n':>6} {'median':>7} {'p10':>7} {'< 10 dB':>8} {'>= 20 dB':>9}")
+    for k, v in sorted(scores.items()):
+        v.sort()
+        print(f"  {k:8s} {len(v):>6} {v[len(v) // 2]:>7.1f} {v[len(v) // 10]:>7.1f} "
+              f"{sum(1 for x in v if x < 10):>8} {sum(1 for x in v if x >= 20):>9}")
+    for k, c in skip.most_common():
+        print(f"  - {k:18s} {c:>6}")
+
+
+def _twin_score(twin, row, tag, new):
+    """dB of an output against its retail twin, or the reason it cannot be scored."""
+    if twin is None or twin[1] is None:
+        return "twin unreadable"
+    trow, traw = twin
+    nsamp, _nib, rate = struct.unpack_from(">III", row, 0)
+    if struct.unpack_from("<i", trow, 4)[0] != rate:
+        return "rate differs"
+    ts = xbox_sound_samples(trow, traw)
+    if ts is None:
+        return "twin format unknown"
+    if len(ts) < nsamp or (struct.unpack_from("<h", trow, 0)[0] == XBOX_PCM
+                           and len(ts) != nsamp):
+        return "length differs"
+    if not any(ts[:nsamp]):
+        return "silent twin"
+    mine = xbox_sound_samples(xbox_sndi_row(row, tag), new)[:nsamp]
+    return snr_db(mine, ts[:nsamp])
 
 def jsp_verb(recs, args):
     """Phase 3 verb, read-only: is the mod's level geometry retail's, re-split?
@@ -2632,6 +3186,8 @@ def selftest():
         ({"residue_only": True}, False),                   # un-swept measurement
         ({"rwtx_dir": "d"}, True),                         # substituted
         ({"rwtx_dir": "d", "residue_only": True}, False),  # records it, never passed it
+        ({"sound_dir": "d"}, True),                        # sound substituted
+        ({"sound_dir": "d", "residue_only": True}, False),
     ]
     wrong = [(r, want) for r, want in era_cases if convert_log_era(r) != want]
     print(f"  [{'ok' if not wrong else 'FAIL'}] convert-log era predicate: "
@@ -2673,6 +3229,91 @@ def selftest():
     ok = cls in ("headerless", "zero")
     print(f"  [{'ok' if ok else 'FAIL'}] SND classifier: first payload reads as "
           f"{cls}, want headerless or zero")
+    bad += 0 if ok else 1
+
+    # Phase 3.2, the sound oracle (FORMAT.md F40-F41). Retail ships this sound as
+    # PCM16 at the mod's rate and length, so its samples are the answer key for the
+    # DSP decode: 56.2 dB measured. Twins of an unchanged sound sit at 20-60 dB and
+    # the mod's own edits below 10, with nothing between - 20 is the gap.
+    def _sound_of(root, rel, name):
+        with open(os.path.join(root, rel), "rb") as fh:
+            d = fh.read()
+        es = parse_ahdr(d)
+        e = next((x for x in es if x["type"] in SND_KINDS and x["name"] == name), None)
+        rows = sndi_rows_by_id(d)
+        return (e and payload(d, e["off"], e["size"])), (rows.get(e["id"]) if e else None)
+
+    raw, row = _sound_of(MOD_ROOT, "b1/b101.HOP", "B101_SC_feet_loop")
+    tb, trow = _sound_of(GAME_ROOT, "b1/b101.HOP", "B101_SC_feet_loop")
+    mine = dsp_decode(row, raw) if raw and row else None
+    twin = xbox_sound_samples(trow, tb) if tb and trow else None
+    db = snr_db(mine, twin) if mine and twin and len(mine) == len(twin) else None
+    ok = db is not None and db >= 20
+    print(f"  [{'ok' if ok else 'FAIL'}] SND oracle DSP decode B101_SC_feet_loop: "
+          f"{'unreadable' if db is None else f'{db:.1f} dB'} vs retail PCM, want >= 20")
+    bad += 0 if ok else 1
+
+    # The Xbox ADPCM block layout (F42), pinned by retail's own 0x69 sounds against
+    # the mod's DSP decode of the same sound: header + 63 nibbles scores 22.5 dB,
+    # 64 nibbles 3.2 - a regression to the other reading fails here.
+    raw, row = _sound_of(MOD_ROOT, "sp/spsb.HOP", "SB_death")
+    tb, trow = _sound_of(GAME_ROOT, "sp/spsb.HOP", "SB_death")
+    tag = struct.unpack_from("<h", trow, 0)[0] if trow else None
+    mine = dsp_decode(row, raw) if raw and row else None
+    twin = xbox_sound_samples(trow, tb) if tb and trow else None
+    db = snr_db(twin, mine) if mine and twin else None
+    ok = tag == XBOX_ADPCM and db is not None and db >= 20
+    print(f"  [{'ok' if ok else 'FAIL'}] SND oracle Xbox ADPCM layout SB_death: retail tag {tag}, "
+          f"{'unreadable' if db is None else f'{db:.1f} dB'} vs the mod's DSP decode, want >= 20")
+    bad += 0 if ok else 1
+
+    # The encoder the over-budget archives use (F43), round-tripped through the
+    # decoder above: its output must decode back to the samples it was given, to
+    # within what 4-bit ADPCM can hold, and be exactly the length the row declares.
+    pcm = dsp_decode(row, raw) if raw and row else []
+    enc = xadpcm_encode(pcm)
+    db = snr_db(xadpcm_decode(enc, len(pcm)), pcm) if pcm else None
+    ok = db is not None and db >= 20 and len(enc) == sound_size(row, XBOX_ADPCM)
+    print(f"  [{'ok' if ok else 'FAIL'}] SND Xbox ADPCM encode SB_death: {len(enc)} B, "
+          f"{'unreadable' if db is None else f'{db:.1f} dB'} round trip, want >= 20")
+    bad += 0 if ok else 1
+
+    # The budget branch (F44): the ADPCM fallback is for the archives whose in-RAM
+    # SND, as PCM, would outweigh the heaviest retail archive - measured to be
+    # rb/rb03.HOP. b1/b103.HOP (no retail twin, 16.5 MiB as PCM) is over it; the
+    # mod's own rb/rb03.HOP, the same level, is not, and must stay PCM.
+    def _ram(root, rel):
+        with open(os.path.join(root, rel), "rb") as fh:
+            d = fh.read()
+        return d, sndi_rows_by_id(d)
+
+    d, _r = _ram(GAME_ROOT, "rb/rb03.HOP")
+    cap = sum(e["size"] for e in parse_ahdr(d) if e["type"] == "SND ")
+    d, rows103 = _ram(MOD_ROOT, "b1/b103.HOP")
+    heavy = snd_ram_bytes(d, rows103.get)
+    d, rows_rb = _ram(MOD_ROOT, "rb/rb03.HOP")
+    light = snd_ram_bytes(d, rows_rb.get)
+    ok = light <= cap < heavy
+    print(f"  [{'ok' if ok else 'FAIL'}] SND budget: b1/b103.HOP {heavy} B as PCM > retail "
+          f"rb/rb03.HOP {cap} B >= mod rb/rb03.HOP {light} B")
+    bad += 0 if ok else 1
+
+    # The Xbox SNDI the transcode writes must read back as retail's dialect and say
+    # what the GC row said: counts, order, ids, rate, loop - and a dataSize that is
+    # the PCM16 length of exactly num_samples.
+    graw = next((payload(data, off, size) for t, _n, off, size in entries if t == "SNDI"), None)
+    g = sndi_layout(graw) if graw else None
+    x = sndi_layout(build_xbox_sndi(graw, lambda _sid: XBOX_PCM)) if graw else None
+    ok = bool(g and x and x[0] == "xbox-table" and g[1:4] == x[1:4])
+    for gr, xr in zip(g[4] if ok else [], x[4] if ok else []):
+        nsamp, _nib, rate, loop = struct.unpack_from(">IIIH", gr, 0)
+        tag, _ch, xrate = struct.unpack_from("<hhi", xr, 0)
+        size, sid, flags = struct.unpack_from("<iII", xr, 20)
+        ok = ok and (tag, xrate, size, sid, flags & 1) == (
+            XBOX_PCM, rate, 2 * nsamp, struct.unpack_from(">I", gr, 96)[0], int(bool(loop)))
+    print(f"  [{'ok' if ok else 'FAIL'}] SNDI build b1/b101.HOP: "
+          f"{x[0] + ' ' + '+'.join(map(str, x[1:4])) if x else 'unparsed'}, want xbox-table "
+          f"{'+'.join(map(str, g[1:4])) if g else '?'} with every row's fields carried")
     bad += 0 if ok else 1
 
     # The split-link, asserted against the retail twin rather than argued: the mod's
@@ -2734,6 +3375,9 @@ def verify(recs):
                 survives one asset dropped and another duplicated.
       RWTX      no texture still GameCube-shaped (an un-swept output), and no two
                 textures with different sources sharing one output payload.
+      sound     every SNDI is retail's xbox-table dialect (a gc-table is an un-swept
+                output), and every SND/SNDS payload the table describes is exactly
+                the dataSize its row declares.
 
     It also declares, without failing, every convertible-type asset whose output
     bytes are still the GameCube source's: the driver's passthroughs and the
@@ -2812,6 +3456,21 @@ def verify(recs):
             problems.append(f"{collapsed} RWTX share another texture's payload "
                             f"although their sources differ")
 
+        # Sound, by its table: the payloads are headerless (F28), so the SNDI is the
+        # only thing that can say what they are. A GC table left is an un-swept output;
+        # a payload of another length than its row declares is a table and payloads
+        # from two different emits.
+        gc_sndi = sum(1 for e in oe if e["type"] == "SNDI"
+                      and (sndi_layout(data[e["off"]:e["off"] + e["size"]]) or ("",))[0]
+                      != "xbox-table")
+        xrows = {} if gc_sndi else sndi_rows_by_id(data)
+        size_bad = sum(1 for e in oe if e["type"] in SND_KINDS and e["id"] in xrows
+                       and struct.unpack_from("<i", xrows[e["id"]], 20)[0] != e["size"])
+        if gc_sndi:
+            problems.append(f"{gc_sndi} SNDI not xbox-table (un-swept sound)")
+        if size_bad:
+            problems.append(f"{size_bad} sound payloads differ from their row's dataSize")
+
         if problems:
             bad.append(rel)
             print(f"  ! {rel}: " + "; ".join(problems))
@@ -2870,19 +3529,22 @@ def main():
                     help="compare | classify | sound | jsp: write the per-row detail "
                          "to PATH (nothing is written without it)")
     ap.add_argument("--emit", metavar="DIR",
-                    help="rwtx: write the transcoded payloads and an index.tsv "
-                         "to DIR for the driver's --rwtx (nothing is written "
-                         "without it)")
+                    help="rwtx | sound: write the transcoded payloads and an index.tsv "
+                         "to DIR for the driver's --rwtx / --sound (nothing is "
+                         "written without it)")
     ap.add_argument("--converted", action="store_true",
                     help="compare: set every asset IP converted in out/ against its "
                          "retail twin (Phase 1/2's semantic check; read-only)")
     ap.add_argument("--oracle", action="store_true",
-                    help="rwtx: decode every transcode and its retail twin and report "
-                         "the pixel error per target (read-only, slow)")
+                    help="rwtx | sound: decode every transcode and its retail twin and "
+                         "report the error per target (read-only, slow)")
     ap.add_argument("--rwtx", metavar="DIR",
                     help="convert: substitute the transcoded payloads emitted to "
                          "DIR (python hport.py rwtx --emit DIR). Its index.tsv is "
                          "part of the resume key, so re-emitting invalidates")
+    ap.add_argument("--sound", metavar="DIR",
+                    help="convert: substitute the sound transcodes emitted to DIR "
+                         "(python hport.py sound --emit DIR); resume-keyed like --rwtx")
     args = ap.parse_args()
 
     if args.selftest:
@@ -2905,7 +3567,8 @@ def main():
         "compare": lambda: (compare_converted if args.converted else compare)(recs, args),
         "classify": lambda: classify_residue(recs, args),
         "rwtx": lambda: rwtx_verb(recs, args),
-        "sound": lambda: sound_verb(recs, args),
+        "sound": lambda: (sound_transcode_verb if args.emit or args.oracle
+                          else sound_verb)(recs, args),
         "jsp": lambda: jsp_verb(recs, args),
         "report": lambda: view_report(recs) or 0,
         "residual": lambda: view_residual(recs) or 0,

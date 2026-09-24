@@ -29,6 +29,7 @@ namespace BfbbConvert
             string inPath = null;
             string outPath = null;
             string rwtxDir = null;
+            string soundDir = null;
             bool dryRun = false;
 
             for (int i = 0; i < args.Length; i++)
@@ -47,6 +48,10 @@ namespace BfbbConvert
                         if (++i >= args.Length) { Console.Error.WriteLine("--rwtx needs a value"); return ExitFatal; }
                         rwtxDir = args[i];
                         break;
+                    case "--sound":
+                        if (++i >= args.Length) { Console.Error.WriteLine("--sound needs a value"); return ExitFatal; }
+                        soundDir = args[i];
+                        break;
                     case "--dry-run":
                         dryRun = true;
                         break;
@@ -59,7 +64,7 @@ namespace BfbbConvert
             if (string.IsNullOrEmpty(inPath) || string.IsNullOrEmpty(outPath))
             {
                 Console.Error.WriteLine("usage: bfbbconvert --in <archive> --out <archive> "
-                                        + "[--rwtx <dir>] [--dry-run]");
+                                        + "[--rwtx <dir>] [--sound <dir>] [--dry-run]");
                 return ExitFatal;
             }
 
@@ -82,7 +87,9 @@ namespace BfbbConvert
                 };
 
                 if (rwtxDir != null)
-                    LoadRwtxOverrides(rwtxDir, inPath, archive);
+                    LoadOverrides("--rwtx", rwtxDir, inPath, archive);
+                if (soundDir != null)
+                    LoadOverrides("--sound", soundDir, inPath, archive);
 
                 // OpenFile detects the source platform, game and endianness from the
                 // file itself (:166-185). The target is set afterwards, so the payload
@@ -99,8 +106,9 @@ namespace BfbbConvert
                 // layer never enter it, and duplicate ids collapse; `hport verify`
                 // checks the output against the source's own index for exactly that.
                 fields.Add("\"assets\":" + archive.AssetCount);
-                // rwtx_overrides counts the --rwtx transcodes substituted into this
-                // archive; hport checks it against the rows it emitted. Leftover counts
+                // rwtx_overrides counts every transcode substituted into this archive,
+                // --rwtx and --sound together (the name predates --sound); hport checks
+                // it against the rows both indexes hold for this archive. Leftover counts
                 // the unconvertible assets that remain - no retail twin is ever
                 // substituted for one.
                 fields.Add("\"rwtx_overrides\":" + archive.Substituted.Count);
@@ -154,7 +162,9 @@ namespace BfbbConvert
             return error == null ? ExitOk : ExitArchiveFailed;
         }
 
-        /// <summary>Load the `hport rwtx --emit` index for this archive only.
+        /// <summary>Load an `hport rwtx --emit` or `hport sound --emit` index for this
+        /// archive only. Both write the same three columns into one dictionary: the ids
+        /// cannot collide, because an assetID is unique within an archive (F15).
         ///
         /// index.tsv is "mod_rel \t asset_id \t payload", with rel relative to MOD_ROOT
         /// and mod_rel written with forward slashes; asset_id is decimal, and it is the
@@ -172,11 +182,12 @@ namespace BfbbConvert
         /// Xbox-shaped. The count is reported as rwtx_overrides instead, and hport
         /// compares it against the index it handed over; that check has no false
         /// positives and still catches a stale or mis-targeted emit.</summary>
-        private static void LoadRwtxOverrides(string dir, string inPath, HeadlessArchive archive)
+        private static void LoadOverrides(string flag, string dir, string inPath,
+                                          HeadlessArchive archive)
         {
             string index = Path.Combine(dir, "index.tsv");
             if (!File.Exists(index))
-                throw new FileNotFoundException("--rwtx has no index.tsv: " + index);
+                throw new FileNotFoundException(flag + " has no index.tsv: " + index);
 
             string normalized = inPath.Replace('\\', '/');
             foreach (string line in File.ReadLines(index))

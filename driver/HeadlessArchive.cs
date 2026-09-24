@@ -39,8 +39,8 @@ namespace BfbbConvert
         /// <summary>Assets that fail to serialize for the target platform.</summary>
         public readonly List<string> BuildErrors = new List<string>();
 
-        /// <summary>Replacement RWTX payloads from `hport rwtx --emit`, keyed by
-        /// assetID. Not by name: a name is not unique inside an archive, and hb/hb10.HOP
+        /// <summary>Replacement payloads from `hport rwtx --emit` (RWTX) and `hport
+        /// sound --emit` (SND, SNDS, SNDI), keyed by assetID - the name predates sound. Not by name: a name is not unique inside an archive, and hb/hb10.HOP
         /// ships two different textures as one, which a name key gave one payload.
         /// Python owns the byte-level transcode because it owns the format facts
         /// (FORMAT.md); the driver only substitutes them. It has to be the driver,
@@ -94,10 +94,11 @@ namespace BfbbConvert
         protected override Asset TryCreateAsset(Section_AHDR AHDR, Game game, Endianness endianness,
                                                 bool showMessageBox, ref AssetError error)
         {
-            // A transcoded RWTX replaces its payload wholesale. Returning it here
-            // rather than letting IP parse it is the same passthrough seam as the
-            // catch below, pointed at one asset class on purpose.
-            if (AHDR.assetType == AssetType.Texture
+            // A transcoded RWTX or sound replaces its payload wholesale. Returning it
+            // here rather than letting IP parse it is the same passthrough seam as the
+            // catch below, pointed at the transcoded classes on purpose: a row that
+            // named the wrong id must not replace an asset of any other kind.
+            if (IsTranscodable(AHDR.assetType)
                 && RwtxOverrides.TryGetValue(AHDR.assetID, out byte[] replacement))
             {
                 Substituted.Add(AHDR.assetID);
@@ -161,6 +162,14 @@ namespace BfbbConvert
 
             public override bool SkipBuildTesting => true;
         }
+
+        /// <summary>The classes hport transcodes: RWTX (`rwtx --emit`), and SND, SNDS
+        /// and the SNDI table that describes them (`sound --emit`).</summary>
+        private static bool IsTranscodable(AssetType type) =>
+            type == AssetType.Texture ||
+            type == AssetType.Sound ||
+            type == AssetType.SoundStream ||
+            type == AssetType.SoundInfo;
 
         private static bool IsUnconvertable(Asset asset) =>
             asset.assetType == AssetType.SoundInfo ||

@@ -33,7 +33,8 @@ pair repeated inside one archive counts once:
 
 That is the **pre-3.1 inventory** — the size of the problem, before any of it was converted.
 Phase 3.1 below removes the 12,911 texture pairs from the driver's count (33,660 → 20,749),
-and Phase 3.2 shows 11,012 of the rest need nothing at all.
+§3.2 below shows 11,012 of the rest need nothing at all, and §3.5 removes the sound
+(20,792 → 14,910 raw).
 
 The parser's number is the irreducible core, and it holds: nothing it reports is missing
 at runtime, and every asset whose file code Industrial Park cannot convert is reported.
@@ -151,8 +152,24 @@ with `classify`'s `TOTAL` unchanged at 33,614.
   counts). Recorded, not repaired — the fix is decided after the field mapping.
 
 `FORMAT.md` F28–F32 carry the measurements, the commands that produce them, and the
-refutations. What remains open is the sound transcode (a codec project) and the
-SNDI repair. Full spec in `PLAN.md`.
+refutations. Full spec in `PLAN.md`.
+
+**3.5 — sound, transcoded (2026-09-23; `PLAN.md` Phase 3.2).** `hport sound --emit tmp/sound`
+decodes every GameCube DSP-ADPCM payload through its SNDI row and writes retail's own format —
+**PCM16**, the exact decode, which is what retail ships for 3,518 of its 3,539 sounds — plus each
+archive's SNDI rewritten as retail's 44-byte dialect; `convert --all --rwtx tmp/rwtx --sound
+tmp/sound` substitutes both through the same seam as the textures. The four archives whose
+in-RAM sound would outweigh retail's heaviest as PCM (`b1/b103`, `db/dbc3`, `db/dbc5`,
+`kf/kf06`) get Xbox ADPCM for their `SND ` instead — the other format retail ships, and the
+user's choice: lossy only where the budget forces it (`FORMAT.md` F44).
+
+Checked by decoding, against the source and the retail twin (`hport sound --oracle`): the output
+read back through its own Xbox row equals the DSP decode on 1,984 of 1,984 distinct PCM outputs;
+against the retail twin the median is **31.1 dB** over 4,334 comparable sounds, 4,118 of them
+above 20 dB and 210 below 10 — the mod's own sounds. **4,338 output SNDI rows are byte-identical
+to retail's.** 5,658 payloads and 139 tables are transcoded; 66 payloads that no row describes
+keep their GameCube bytes (`FORMAT.md` F40). Sound grows 433 → 1,486 MiB, and `out/` to
+**2.338 GiB**.
 
 ## Layout
 
@@ -163,7 +180,7 @@ Four artifacts, in layers. Each layer has exactly one job.
 | `FORMAT.md` | L0 | Byte-level truth about the `HIP`/`HOP` format. Every fact carries how it was measured. |
 | `ledger.jsonl` | L1/L2 | The only durable state store — 373 records, one JSON object per line. Nothing else holds state. |
 | `PLAN.md` | spec | The executable plan: context, measured facts, phases 0–5, risks. |
-| `hport.py` | driver | The tool. `scan`, `report`, `residual`, `--selftest` (Phase 0), `convert` (Phase 1), `verify`, `rwtx` (Phase 3.1; `--emit` writes, `--oracle` checks), and the read-only Phase 3 verbs `compare`, `classify`, `sound` and `jsp`. |
+| `hport.py` | driver | The tool. `scan`, `report`, `residual`, `--selftest` (Phase 0), `convert` (Phase 1), `verify`, `rwtx` (Phase 3.1) and `sound` (Phase 3.2) — each with `--emit` to write and `--oracle` to check, `sound` read-only without them — and the read-only Phase 3 verbs `compare`, `classify` and `jsp`. |
 
 `package` is named in the verb list but not yet implemented — that is Phase 5. `verify` was
 Phase 4's verb and is implemented early, because the Phase 2 sweep is unverifiable without
@@ -173,7 +190,7 @@ makes about itself.
 ## Usage
 
 ```bash
-python hport.py --selftest    # parser vs PCNT, classifiers, RWTX encoder + pixel oracles, guards
+python hport.py --selftest    # parser vs PCNT, classifiers, RWTX + sound oracles, guards
 python hport.py scan          # walk both trees, update ledger.jsonl (incremental)
 python hport.py report        # coverage: per tree, PLAT, asset overlap, residue grouped by type
 python hport.py residual      # list the non-convertible assets, one per line
@@ -190,6 +207,8 @@ python hport.py classify --tsv tmp/classify.tsv # ...with the per-occurrence det
 python hport.py rwtx --emit tmp/rwtx            # transcode the textures (Phase 3.1)
 python hport.py convert --all --rwtx tmp/rwtx   # ...and sweep them into out/
 python hport.py rwtx --oracle                   # decode every transcode against its retail twin
+python hport.py sound --emit tmp/sound --oracle # transcode the sound and check it (Phase 3.2)
+python hport.py convert --all --rwtx tmp/rwtx --sound tmp/sound   # sweep both into out/
 
 python gate_phase1.py         # the Phase 1 gate (--fast skips the 248-archive sweep)
 bash build.sh                 # build IndustrialPark and the driver
@@ -238,7 +257,7 @@ The inputs — deliberately. Both are large, opaque binaries and both are
 - the retail Xbox tree (1.73 GiB; its folder also holds the mod, ~3.2 GB together)
 - the DELUXE mod's `files/` overlay
 
-The converted output (`out/`, 1.311 GiB after the Phase 3.1 sweep) is likewise ignored.
+The converted output (`out/`, 2.338 GiB after the Phase 3.2 sweep) is likewise ignored.
 
 They are inputs, not work product, and they are not ours to redistribute. Back
 them up separately — git is not a substitute for a backup here.
@@ -256,13 +275,15 @@ them up separately — git is not a substitute for a backup here.
 
 ## Open risks
 
-- **Nothing has run.** Structural checks and the texture oracle are all the evidence there
-  is, and the emulator run is deliberately the last step (`PLAN.md` Phase 3, remaining work).
-  It will also decide the 139 CMPR textures emitted as DXT1 with transparency, a form retail
-  never ships (`tmp/rwtx/dxt1a.tsv`).
-- **Sound — 5,724 occurrences, the largest family left, and the next item.** Headerless GameCube DSP-ADPCM whose
-  only description is its SNDI entry; no transcoder exists in Industrial Park, but the
-  decode inputs are all in the SNDI table (`FORMAT.md` F28–F31).
+- **Nothing has run.** Structural checks and the texture and sound oracles are all the
+  evidence there is, and the emulator run is deliberately the last step (`PLAN.md` Phase 3,
+  remaining work). It will also decide the 139 CMPR textures emitted as DXT1 with transparency,
+  a form retail never ships (`tmp/rwtx/dxt1a.tsv`), and the sound list in `tmp/sound/flags.tsv`.
+- **Sound: what only a running game can settle** (`FORMAT.md` F44, §5f). `b1/b103.HOP` still
+  holds 4.88 MB of in-RAM sound as ADPCM, above retail's heaviest 4.27 MB; the 56 `CIN` rows are
+  written in a form retail never ships; `SNDS` is assumed to stream rather than load.
+- **Size.** `out/` is 2.338 GiB against retail's 1.727 — the sound as PCM is most of the
+  difference. What free space the target HDD has is not established.
 - **`MODL` — measured and refuted; do not convert.** The version word is **not** a platform
   marker: retail ships both `0x1003ffff` and `0x1400ffff` across all 6,727 of its MODL
   payloads. What separates the classes is `NativeDataPLG` (0x0510) — **974** mod occurrences

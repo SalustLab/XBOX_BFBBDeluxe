@@ -348,6 +348,11 @@ Two corrections this measurement forced on earlier rows, besides F30's:
   (19 `SND` + 3 `SNDS` + 4 `CIN`) against only 22 payloads. Reading `rows[nSND:]` as "the SNDS
   entries" — the obvious grouping, and the one this session wrote first — invents four payloads
   that do not exist and reports a false length mismatch. 56 `CIN` rows across 32 archives.
+  **Corrected 2026-09-23 (F40): true of `b1/b103.HOP`, wrong as a rule.** Its four `CIN` rows
+  name no payload in their archive, and neither does one more elsewhere (5 of 56); the other
+  **51 name an `SNDS` payload of their own archive that no `SND`/`SNDS` row names**, and are
+  its only description — cutscene audio. The census above is unaffected (it never read `CIN`
+  rows as payload descriptions); the transcode depends on it.
 - **`ADBG.alignment` is not the whole sound story.** F16 is accurate and unchanged (`SND `/`SNDS`
   are `0x20` on GameCube and `0x800` on Xbox); `SNDI` is `0` on **both**, so it is not in that
   family despite sharing the code prefix.
@@ -389,6 +394,29 @@ by one line (`Menu12`, the dream menu); the mod ships GameCube Bink video (`fmv/
 is PAL-only; retail has `plat.HIP`, `b2/b201.HOP`, `b3/b301.*` and `sp/sp{pa,sb,sc}.HIP` that the mod
 does not ship. `boot.HIP`'s 10 layers against retail's 15 come from the mod's own source, not
 from IP. Phase 5 decides what the package does with each.
+
+## 5f. Sound, transcoded (F40–F45, measured 2026-09-23)
+
+Phase 3.2. Every fact here is re-derived by `python hport.py sound --emit DIR --oracle` (≈4
+min) unless its row says otherwise; `--selftest` asserts F40–F44 on real fixtures. A sound
+payload has no header on either platform (F28), so the SNDI row is the whole description, and
+the transcode is two things at once: each payload re-encoded, and each table rewritten as
+retail's dialect describing the new payloads.
+
+| # | fact | how it was measured |
+|---|---|---|
+| F40 | **A payload's row is the one whose `Sound` field is its assetID** (GC `+96` big-endian, Xbox `+24` little-endian). Retail: 3,539 of 3,539 rows name a payload of their own archive. Mod, after the `SND`/`SNDS` rows *and* the `CIN` rows (the only description of 51 `SNDS` payloads, §5d's correction): 5,658 payloads transcode. **66 are refused and keep their GameCube bytes**: 51 have no row in any archive (43 are the all-zero dummies of F28), 13 have only a row borrowed from another archive that **describes a different sound under the same id** (`Teeter_fruit`, whose frames fail the decoder's fit test in 215 places), 2 have rows elsewhere that disagree. A row fits its payload when the first frame header equals the row's `pred_scale` and no frame names a coefficient pair past the eighth; every same-archive row fits. **137 payloads are whole `.dsp` files** — one to three copies of a 0x60 header byte-identical to their own row, then the frames — and 188 end 1–6 bytes short of their last frame (decoded as zero nibbles) | the `refused` and `-` lines of `sound --emit`; `dsp_body`; the Teeter_fruit walk: foreign row vs 13 payloads |
+| F41 | **Retail ships two sound formats, and one of them is nearly everything: PCM16 mono** — 3,518 of 3,539 rows are `wFormatTag 1, nChannels 1, nBlockAlign 2, wBitsPerSample 16, cbSize 0`; the other **21 are Xbox ADPCM** (`0x69`, `nBlockAlign 36, bits 4, cbSize 2, NibblesPerBlock 64`). The 44-byte row (vendor `AssetSNDI_XBOX.cs:17-29`) is `<hhiihhhh` WAVEFORMATEX, `i32 dataSize`, `u32 Sound`, `u32 Flags` (bit 0 Looped), `i32` unknown, 8 zero bytes; the header is `<iii` nSND, nSNDS, nCIN — **nCIN is 0 in all 63 retail tables**. `dataSize` equals the payload's size in 3,538 of 3,539 (`db/db05.HOP` has one row declaring 107,142 B against 139,912). The Xbox row has **no loop points**, only the flag: 561 of the mod's 562 loops start at the first sample and lose nothing; one does not (`flags.tsv: loop-start-lost`). After the sweep, **4,338 of the 5,394 output rows that have a retail twin are byte-identical to it**, 116 more differ only in `Sound` (a reassigned id), and the rest differ in rate or length — the 863 resampled and 127 re-cut sounds below, and the 39 ADPCM | a read-only walk of every retail SNDI (session of 2026-09-23); output rows set against retail's by `type:name` twin |
+| F42 | **Xbox ADPCM is 36-byte mono blocks of 64 samples: the header sample, then 63 nibbles** (`<h` sample, `B` step index, a pad byte, 32 bytes low-nibble-first; the 64th nibble is never played). Standard IMA's 65 samples per block is wrong here: retail's `nAvgBytesPerSec` is ⌊36·rate/64⌋ in 21 of 21 rows. Which 64 is decided by the oracle, not assumed: decoded as header + 63 nibbles, retail's ADPCM `SB_death`, `SB_bungee1`, `SC_heli_loop` score **22.5, 26.5, 24.2 dB** against the mod's DSP decode of the same sounds; read as 64 nibbles, 3.2, 9.9, 8.4 | `--selftest` (`SND oracle Xbox ADPCM layout SB_death`); a two-reading comparison over `sp/spsb.HOP`, `sp/spsc.HOP` |
+| F43 | **The DSP decode is exact against the source and matches retail wherever the mod left a sound alone.** Output read back through its own Xbox row equals the DSP decode on **1,984 of 1,984** distinct PCM outputs. Against the retail twin at the mod's own rate and length (4,334 PCM comparable): **median 31.1 dB, p10 23.7; 4,118 score ≥ 20 dB, 210 < 10** — the latter are the mod's own sounds (some exactly polarity-inverted, −6.0 dB: `Glove_alert`), 6 in between. Not comparable: 863 at another rate, 127 of another length, 264 with no twin, 43 whose twin is silent. The encoder (`xadpcm_encode`, greedy IMA tracking the decoder's own reconstruction) round-trips at median **22.5 dB** (min 12.9) over its 38 distinct outputs, and scores **20.4 dB** median against retail's own ADPCM twins (27) — both sides lossy — against 22.5 for retail's encoder against the mod | `sound --emit DIR --oracle`; `--selftest` (`SND oracle DSP decode B101_SC_feet_loop` 56.2 dB, `SND Xbox ADPCM encode SB_death` 23.3 dB, 33,480 B = retail's own length) |
+| F44 | **In-RAM sound is the one budget PCM can break, and it breaks it in four archives.** A `SND ` payload loads with its archive (an `SNDS` streams — an assumption, for the run to settle). The heaviest retail archive carries **4,268,444 B** of `SND ` (`rb/rb03.HOP`); as PCM, **`b1/b103.HOP` would carry 17,342,780**, and `kf/kf06`, `db/dbc5`, `db/dbc3` 7–10 MB — all four without a retail archive twin. Their `SND ` (39 payloads) leave as Xbox ADPCM, decided per run from retail, not written down: **4,877,964 / 2,834,136 / 2,280,276 / 2,242,728 B** in `out/`. `b1/b103.HOP` stays above retail's heaviest even so — ADPCM is ≈GameCube size and nothing smaller is lossless enough to prefer; it is the first archive to watch on the emulator. Every archive with a retail twin fits as PCM (the mod's `rb/rb03.HOP`: 4,196,628 B) | `sound --emit`'s `budget:` line; `--selftest` (`SND budget`); per-archive `SND ` bytes of `out/` |
+| F45 | **What the sweep changed.** Sound payloads **433.1 → 1,485.5 MiB**; `out/` **1.311 → 2.338 GiB** (2,510,485,504 B), against retail's 1.727 — retail's own sound is 859.4 MiB of PCM, and the mod ships more of it (5,658 transcoded payloads against retail's 3,539). The driver's residue drops by exactly the sound index: raw leftover 20,792 → 14,910 = 5,797 index rows (5,658 payloads + 139 SNDI) plus the 85 of the one archive that resumed | `convert --all --rwtx tmp/rwtx --sound tmp/sound` (raw sum), `wc -l tmp/sound/index.tsv`; the size of `out/` |
+
+**What is not established, and is the run's to decide:** that `SNDS` streams rather than loads
+(F44); what the Xbox engine does with the 56 `CIN` rows, which retail never ships (F41) — they
+are written in retail's row format, describing their `SNDS`; the 8 table rows whose payload
+exists in no archive (`flags.tsv: no-payload`), written as PCM of their declared length; and the
+one row at sample rate 0 (`rate-0`), carried as the mod wrote it.
 
 ## 6. `.HIP` and `.HOP` are INDEPENDENT archives
 
@@ -441,7 +469,7 @@ an empty asset, not an external pointer. This reads every archive (~3.2 GB), so 
 is deliberately **not** part of `--selftest`.
 
 **Numbering.** `F`-numbers belong to this file and form a single contiguous series,
-**F1–F39**, plus **F32b**, a sub-fact of F32 — every number means exactly one thing. `PLAN.md`'s conversion and tooling
+**F1–F45**, plus **F32b**, a sub-fact of F32 — every number means exactly one thing. `PLAN.md`'s conversion and tooling
 facts use a separate **`P`** series (P1–P6), so the two documents can be cited side by
 side without ambiguity. `hport.py:29` used to read `"SNDS added in F12"`, a fact
 number that never existed; the SNDS fact is part of **F9** and the citation has been
