@@ -203,6 +203,17 @@ tables by positions and winding and writes them as retail's (little-endian, `CCO
 zero-area ones that take another zero-area window (F59). The residue falls to **13,650**;
 `out/` is **2.355 GiB**.
 
+**3.9 — cutscenes, converted (2026-09-24; `FORMAT.md` §5l).** Measured first (`hport csn`,
+read-only). Industrial Park converts a cutscene's header, anims and cameras, but passes its
+sound, its JDelta morph data and its visibility table through as GameCube bytes, and it has no
+class for the table of contents at all. The sound turns out to be the cutscene's own `SNDS`,
+cut into its time chunks — DSP on GameCube, PCM16 on Xbox — so `csn --emit` cuts the same
+decode `sound --emit` writes (F63); JDelta converts by its field widths (F62); `CTOC` is the
+listed cutscenes' header areas (F64). **48 cutscenes and 33 tables, 0 refused**; the emit equals
+IP's own conversion on all 35,225 anim and camera items, the streams score a median 37.5 dB
+against retail's, and the cutscene sound rows are now `SNDS` rows as retail has them (F65). The
+mod's own 0.65 s chunk grid is kept. The residue falls to **13,617**; `out/` is **2.480 GiB**.
+
 ## Layout
 
 Four artifacts, in layers. Each layer has exactly one job.
@@ -212,7 +223,7 @@ Four artifacts, in layers. Each layer has exactly one job.
 | `FORMAT.md` | L0 | Byte-level truth about the `HIP`/`HOP` format. Every fact carries how it was measured. |
 | `ledger.jsonl` | L1/L2 | The only durable state store — 373 records, one JSON object per line. Nothing else holds state. |
 | `PLAN.md` | spec | The executable plan: context, measured facts, phases 0–5, risks. |
-| `hport.py` | driver | The tool. `scan`, `report`, `residual`, `--selftest` (Phase 0), `convert` (Phase 1), `verify`, `rwtx` (Phase 3.1), `sound` (Phase 3.2) and `geom` (Phase 3 items 1 and 3) — each with `--emit` to write and `--oracle` to check, `sound` and `geom` read-only measurements without them — and the read-only Phase 3 verbs `compare`, `classify` and `jsp`. |
+| `hport.py` | driver | The tool. `scan`, `report`, `residual`, `--selftest` (Phase 0), `convert` (Phase 1), `verify`, `rwtx` (Phase 3.1), `sound` (Phase 3.2), `geom` (Phase 3 items 1 and 3) and `csn` (item 2) — each with `--emit` to write and `--oracle` to check, `sound`, `geom` and `csn` read-only measurements without them — and the read-only Phase 3 verbs `compare`, `classify` and `jsp`. |
 
 `package` is named in the verb list but not yet implemented — that is Phase 5. `verify` was
 Phase 4's verb and is implemented early, because the Phase 2 sweep is unverifiable without
@@ -313,10 +324,14 @@ them up separately — git is not a substitute for a backup here.
   remaining work). It will also decide the 139 CMPR textures emitted as DXT1 with transparency,
   a form retail never ships (`tmp/rwtx/dxt1a.tsv`), and the sound list in `tmp/sound/flags.tsv`.
 - **Sound: what only a running game can settle** (`FORMAT.md` F44, §5f). `b1/b103.HOP` still
-  holds 4.88 MB of in-RAM sound as ADPCM, above retail's heaviest 4.27 MB; the 56 `CIN` rows are
-  written in a form retail never ships; `SNDS` is assumed to stream rather than load.
-- **Size.** `out/` is 2.355 GiB against retail's 1.727 — the sound as PCM is most of the
-  difference. What free space the target HDD has is not established.
+  holds 4.88 MB of in-RAM sound as ADPCM, above retail's heaviest 4.27 MB; `SNDS` is assumed to
+  stream rather than load.
+- **Cutscenes keep the mod's chunk grid** (`FORMAT.md` F60): 0.65 s where retail cuts 0.836 s.
+  The emitted buffers stay under retail's largest, but whether the Xbox engine accepts another
+  grid is for the run; so are the 20 JDelta models whose scattered values differ from retail's
+  (F62).
+- **Size.** `out/` is 2.480 GiB against retail's 1.727 — the sound as PCM (cutscenes included)
+  is most of the difference. What free space the target HDD has is not established.
 - **Native geometry is re-encoded but has never been drawn** (`FORMAT.md` §5j). Checked value
   for value, header and winding against source and retail, but three choices only the run can
   confirm: texture flag `0x10000` kept as the mod set it on every native texture (retail's twins
