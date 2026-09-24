@@ -191,7 +191,17 @@ skins) and its retail twin: every twinned geometry reads as its source did, with
 header and **retail's winding on all 19,122 exact ones**; section by section, only F52's two
 changes. Byte equality with retail is not the criterion: retail's strips and vertex order are its
 own stripification, not the GameCube display lists (F55). The driver's residue falls to
-**13,768**, of which 13,514 are the mod's already-generic MODLs; `out/` is **2.386 GiB**.
+**13,768**, of which 13,514 are the mod's already-generic MODLs.
+
+**3.8 — JSP collision, re-pointed (2026-09-24; `FORMAT.md` §5k).** A collision triangle is a
+window of its atomic's BinMesh index list expanded to positions (the BFBB decomp's
+`xJSP_MultiStreamRead`); the GameCube table carries that expansion as `0xBEEF03`, which is
+retail's, and every one of the mod's 1,600,692 triangles reads as retail's does (F58). The
+re-encode's own strips left only 184,646 reading right. `geom --emit` now re-points all **118**
+tables by positions and winding and writes them as retail's (little-endian, `CCOL`, no
+`0xBEEF03`); read back through the output clump, every triangle is its source's, but 544
+zero-area ones that take another zero-area window (F59). The residue falls to **13,650**;
+`out/` is **2.355 GiB**.
 
 ## Layout
 
@@ -202,7 +212,7 @@ Four artifacts, in layers. Each layer has exactly one job.
 | `FORMAT.md` | L0 | Byte-level truth about the `HIP`/`HOP` format. Every fact carries how it was measured. |
 | `ledger.jsonl` | L1/L2 | The only durable state store — 373 records, one JSON object per line. Nothing else holds state. |
 | `PLAN.md` | spec | The executable plan: context, measured facts, phases 0–5, risks. |
-| `hport.py` | driver | The tool. `scan`, `report`, `residual`, `--selftest` (Phase 0), `convert` (Phase 1), `verify`, `rwtx` (Phase 3.1), `sound` (Phase 3.2) and `geom` (Phase 3 item 1) — each with `--emit` to write and `--oracle` to check, `sound` and `geom` read-only measurements without them — and the read-only Phase 3 verbs `compare`, `classify` and `jsp`. |
+| `hport.py` | driver | The tool. `scan`, `report`, `residual`, `--selftest` (Phase 0), `convert` (Phase 1), `verify`, `rwtx` (Phase 3.1), `sound` (Phase 3.2) and `geom` (Phase 3 items 1 and 3) — each with `--emit` to write and `--oracle` to check, `sound` and `geom` read-only measurements without them — and the read-only Phase 3 verbs `compare`, `classify` and `jsp`. |
 
 `package` is named in the verb list but not yet implemented — that is Phase 5. `verify` was
 Phase 4's verb and is implemented early, because the Phase 2 sweep is unverifiable without
@@ -280,7 +290,7 @@ The inputs — deliberately. Both are large, opaque binaries and both are
 - the retail Xbox tree (1.73 GiB; its folder also holds the mod, ~3.2 GB together)
 - the DELUXE mod's `files/` overlay
 
-The converted output (`out/`, 2.386 GiB after the geometry sweep) is likewise ignored.
+The converted output (`out/`, 2.355 GiB after the collision sweep) is likewise ignored.
 
 They are inputs, not work product, and they are not ours to redistribute. Back
 them up separately — git is not a substitute for a backup here.
@@ -305,14 +315,15 @@ them up separately — git is not a substitute for a backup here.
 - **Sound: what only a running game can settle** (`FORMAT.md` F44, §5f). `b1/b103.HOP` still
   holds 4.88 MB of in-RAM sound as ADPCM, above retail's heaviest 4.27 MB; the 56 `CIN` rows are
   written in a form retail never ships; `SNDS` is assumed to stream rather than load.
-- **Size.** `out/` is 2.386 GiB against retail's 1.727 — the sound as PCM is most of the
+- **Size.** `out/` is 2.355 GiB against retail's 1.727 — the sound as PCM is most of the
   difference. What free space the target HDD has is not established.
 - **Native geometry is re-encoded but has never been drawn** (`FORMAT.md` §5j). Checked value
   for value, header and winding against source and retail, but three choices only the run can
   confirm: texture flag `0x10000` kept as the mod set it on every native texture (retail's twins
   never set it; F56); Morph, SkyMipmap and the root HAnim left out as the native export did
   (retail's `prolog_BSP0` level loads without them; F54); and retail's own strip and vertex order
-  not reproduced (F55). The level JSPs' collision tables (`JSPInfo`) are not converted yet.
+  not reproduced (F55). The collision tables are re-pointed at it (F59) but have never been
+  walked on; `tmp/geom/coll-flags.tsv` lists the 28 whose zero-area triangles moved.
 
 `PLAN.md` lists the rest. The three facts where `FORMAT.md` and `PLAN.md` used to
 disagree are closed in both documents now (`PLAN.md` § "Open reconciliation items"), which is also where the two

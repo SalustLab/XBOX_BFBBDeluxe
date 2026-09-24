@@ -188,7 +188,8 @@ SNDI_GC_SENTINEL = 0xCDCDCDCD
 
 # A JSP payload is one of two things: a whole level's display geometry as a Clump
 # (0x10), or a collision mesh under [0xbeef01, 0xbeef02]. 0xbeef03 is mod-only
-# (125 mod occurrences, 0 in retail). GeometryList holds the Geometry children.
+# (116 mod tables, 0 retail: `geom`'s collision census, F58 - the vertex expansion).
+# GeometryList holds the Geometry children.
 RW_GEOMETRY_LIST = 0x1A
 RW_WORLD = 0x0B
 RW_PLATFORM_050E = 0x50E      # BinMeshPLG: flags, numMeshes, totalIndices (+8)
@@ -1505,7 +1506,7 @@ def jsp_shape(buf):
         Clump 0x10            a whole level's display geometry
         [0xbeef01, 0xbeef02]  a collision mesh - COLL under 0xbeef01, the JSP
                               marker under 0xbeef02; 0xbeef03 is a third section
-                              only the mod has (125 mod occurrences, 0 retail)
+                              only the mod has (116 tables, 0 retail; F58)
         World 0x0b            the `BSP ` family, which is not in UNCONVERTIBLE -
                               it reaches this function only from the `jsp` verb
 
@@ -3002,6 +3003,9 @@ def geom_verb(recs, args):
     against its retail clump the same way (jsp_sections - its parts rebased onto
     the one clump; `JSP-sec` rows in --tsv, one per stem and verdict, count = how
     many), and every JSP clump entry of both trees joins the census.
+
+    Phase 3 item 3 (F58): every collision table of both trees, read through its
+    clump (jsp_coll_census; `JSP-coll` rows in --tsv).
     """
     if not os.path.isdir(GAME_ROOT) or not os.path.isdir(MOD_ROOT):
         print("geom: an input tree is missing; see GAME_ROOT/MOD_ROOT", file=sys.stderr)
@@ -3246,7 +3250,18 @@ def geom_verb(recs, args):
             print(f"     {cls:16s} {vals}")
     print("NOTE: pad bytes (a material's +8 word, after a string's NUL, the skin "
           "matrices' w column) are not differences.")
-    skin_bad = sum(c for k, c in secs["skin"].items() if k.startswith(("refused", "differs")))
+    try:
+        ctab, ctri = jsp_coll_census(recs, detail)
+    except (OSError, ValueError, struct.error) as ex:
+        print(f"geom: collision census: {ex}", file=sys.stderr)
+        return 2
+    print("\ngeom: JSP collision tables (F58), each read through its clump")
+    for k, c in sorted(ctab.items()):
+        print(f"   {k:60s} {c:>7}")
+    print("   triangles:")
+    for k, c in sorted(ctri.items()):
+        print(f"     {k:58s} {c:>7}")
+    skin_bad =sum(c for k, c in secs["skin"].items() if k.startswith(("refused", "differs")))
     skin_bad += sum(c for (f, _c), vals in census.items() if f == "native skin"
                     for k, c in vals.items() if k != "parses")
 
@@ -3502,6 +3517,316 @@ def is_native_payload(buf):
     return bool(buf) and any(t == RW_NATIVE_DATA_PLG for _d, t, _l, _o, _p in rw_sections(buf))
 
 
+# ------------------------------------------- JSP collision tables (Phase 3 item 3)
+# The `JSP ` asset IP calls JSPInfo (F58). A triangle is `startVert[atomIndex] +
+# meshVertIndex`, three positions read in a row - flag 0x2 swaps the last two - out of
+# each atomic's BinMesh index list expanded to positions, atomics in stream order
+# across the parts as they load (the BFBB decomp, src/SB/Core/x/xJSP.cpp,
+# xJSP_MultiStreamRead). The GC table carries that expansion precomputed as 0xBEEF03,
+# atomics reversed; without it (Xbox) the engine builds it from the clump itself.
+
+def jsp_coll(buf):
+    """A collision table decoded, or None: {be, nb, nodes (raw words), tris [(atomIndex,
+    meshVertIndex, flags, platData, matIndex)], head (0xBEEF02's words past "JSP\\0"),
+    strip (0xBEEF03's positions | None), vers}. Section headers are little-endian on
+    both platforms; the bodies are big-endian on GameCube, whose magic reads LOCC."""
+    secs, off = {}, 0
+    while off + 12 <= len(buf):
+        t, ln, ver = struct.unpack_from("<III", buf, off)
+        if off + 12 + ln > len(buf) or t in secs:
+            return None
+        secs[t] = (ver, buf[off + 12:off + 12 + ln])
+        off += 12 + ln
+    if off != len(buf) or {JSP_TAG, JSP_TAG2} - set(secs) or set(secs) - {JSP_TAG, JSP_TAG2, JSP_TAG3}:
+        return None
+    b1, b2 = secs[JSP_TAG][1], secs[JSP_TAG2][1]
+    if b1[:4] not in (b"LOCC", b"CCOL") or len(b1) < 12 or len(b2) < 24 or b2[:4] != b"JSP\0":
+        return None
+    e = ">" if b1[:4] == b"LOCC" else "<"
+    nb, nt = struct.unpack_from(e + "II", b1, 4)
+    head = struct.unpack_from(f"{e}{(len(b2) - 4) // 4}I", b2, 4)
+    if len(b1) != 12 + 16 * nb + 8 * nt or len(b2) != 24 + 8 * head[1]:
+        return None
+    strip = None
+    if JSP_TAG3 in secs:
+        b3 = secs[JSP_TAG3][1]
+        n = struct.unpack_from(e + "I", b3)[0] if len(b3) >= 4 else -1
+        if len(b3) != 4 + 12 * n:
+            return None
+        strip = [struct.unpack_from(e + "3f", b3, 4 + 12 * i) for i in range(n)]
+    return {"be": e == ">", "nb": nb, "nodes": struct.unpack_from(f"{e}{4 * nb}I", b1, 12),
+            "tris": [struct.unpack_from(e + "HHBBH", b1, 12 + 16 * nb + 8 * i) for i in range(nt)],
+            "head": head, "strip": strip, "vers": {t: v for t, (v, _b) in secs.items()}}
+
+
+def clump_atomics(parts):
+    """[(buf, geometry)] per atomic in the engine's atomIndex order: stream order, the
+    parts concatenated as they load; the geometry is the one the atomic names."""
+    out = []
+    for buf in parts:
+        gl, paths = geometry_list(buf), dict(rw_paths(buf))
+        for i in range(_clump_atomics(paths)):
+            st = paths.get(((RW_CLUMP, 0), (RW_ATOMIC, i), (RW_STRUCT, 0)))
+            gi = struct.unpack_from("<I", st, 4)[0] if st and len(st) >= 8 else len(gl)
+            out.append((buf, gl[gi] if gi < len(gl) else None))
+    return out
+
+
+def binmesh_total(buf, g):
+    """BinMesh totalIndices: what an atomic takes of the expansion, native or not."""
+    return struct.unpack_from("<I", buf, g["binmesh"] + 20)[0]
+
+
+def binmesh_indices(buf, g):
+    """A generic Geometry's BinMesh index lists, every mesh concatenated; None for a
+    native one, whose BinMesh carries counts only (F46)."""
+    if g["native"] is not None:
+        return None
+    o = g["binmesh"] + 12
+    _f, nm, total = struct.unpack_from("<III", buf, o)
+    o, out = o + 12, []
+    for _ in range(nm):
+        n = struct.unpack_from("<I", buf, o)[0]
+        out += struct.unpack_from(f"<{n}I", buf, o + 8)
+        o += 8 + 4 * n
+    return out if len(out) == total else None
+
+
+def clump_strips(parts):
+    """Per atomic, its BinMesh index list expanded to positions - what the Xbox engine
+    builds with no 0xBEEF03; None for an atomic it cannot be read from."""
+    out = []
+    for buf, g in clump_atomics(parts):
+        ix = binmesh_indices(buf, g) if g and g["binmesh"] is not None else None
+        v = rw_generic_vertices(buf, g)[0] if ix is not None else None
+        out.append([v["verts"][i][0] for i in ix] if v else None)
+    return out
+
+
+def coll_gc_strips(c, parts):
+    """0xBEEF03 cut per atomic by its parts' totalIndices, atomics reversed; None when
+    they do not account for it exactly."""
+    lens = [binmesh_total(b, g) if g and g["binmesh"] is not None else None
+            for b, g in clump_atomics(parts)]
+    if c["strip"] is None or None in lens or sum(lens) != len(c["strip"]):
+        return None
+    out, off = [None] * len(lens), 0
+    for i in reversed(range(len(lens))):
+        out[i] = c["strip"][off:off + lens[i]]
+        off += lens[i]
+    return out
+
+
+def coll_resolve(tris, strips):
+    """Each triangle's three positions as the engine reads them; None out of range."""
+    out = []
+    for a, m, f, _p, _x in tris:
+        s = strips[a] if strips and a < len(strips) else None
+        w = s[m:m + 3] if s else []
+        out.append(None if len(w) < 3 else (w[0], w[2], w[1]) if f & 2 else tuple(w))
+    return out
+
+
+def jsp_coll_xbox(c, tris):
+    """A decoded table written as retail's: little-endian bodies, CCOL, no 0xBEEF03 -
+    the engine builds the expansion from the clump instead. Node values are raw words,
+    swapped as words and never re-read as floats."""
+    b1 = (b"CCOL" + struct.pack(f"<II{len(c['nodes'])}I", c["nb"], len(tris), *c["nodes"])
+          + b"".join(struct.pack("<HHBBH", *t) for t in tris))
+    b2 = b"JSP\0" + struct.pack(f"<{len(c['head'])}I", *c["head"])
+    return b"".join(struct.pack("<III", t, len(b), c["vers"][t]) + b
+                    for t, b in ((JSP_TAG, b1), (JSP_TAG2, b2)))
+
+
+def coll_remap(tris, want, strips):
+    """(the triangles re-pointed at `strips`, Counter of how) or (None, reason) - F59.
+
+    `want` is each triangle as the source reads it. The window chosen reads the same
+    three positions in the same winding, flag 0x2 set by its parity as on every GC and
+    retail triangle; failing that a rotation of them (the same face, the same way
+    round). A zero-area triangle, which has no face, takes the first zero-area window
+    of its atomic - or, where its atomic's native geometry is empty and the output has
+    no window there at all (17 triangles, db/db05.HOP and gl/gl03.HOP), the first
+    zero-area window of any atomic: the user's decision, 2026-09-24. Its atomIndex
+    then moves, and with it only the material the engine derives for a face it does
+    not have. Anything else refuses the table - never a guess."""
+    how, out, windows = Counter(), [], {}
+
+    def of(a):
+        if a not in windows:
+            s = strips[a] if a < len(strips) else None
+            seen, zero = {}, None
+            for k in range(min(len(s) - 2, 0x10000) if s is not None else 0):
+                t = (s[k], s[k + 2], s[k + 1]) if k & 1 else (s[k], s[k + 1], s[k + 2])
+                seen.setdefault(t, k)
+                if zero is None and len(set(t)) < 3:
+                    zero = k
+            windows[a] = s is not None, seen, zero
+        return windows[a]
+
+    for (a, _m, f, p, x), w in zip(tris, want):
+        if w is None:
+            return None, "a source triangle is out of range"
+        readable, seen, zero = of(a)
+        if not readable:
+            return None, f"atomic {a} has no BinMesh to read"
+        flat = len(set(w)) < 3
+        k = seen.get(w)
+        if k is not None:
+            how["zero-area, same positions" if flat else "same positions, same winding"] += 1
+        else:
+            k = next((seen[r] for r in ((w[1], w[2], w[0]), (w[2], w[0], w[1])) if r in seen),
+                     None)
+            if k is not None and not flat:
+                how["a rotation of them"] += 1
+            elif flat and zero is not None:
+                k = zero
+                how["zero-area, another zero-area window"] += 1
+            elif flat:
+                a = next((b for b in range(len(strips)) if of(b)[2] is not None), None)
+                if a is None:
+                    return None, "a zero-area triangle and no zero-area window anywhere"
+                k = of(a)[2]
+                how["zero-area, empty atomic: another atomic's zero-area window"] += 1
+            else:
+                return None, f"atomic {a}: a triangle with area has no window in the output"
+        out.append((a, k, (f & ~2) | (2 if k & 1 else 0), p, x))
+    return out, how
+
+
+def collision_to_xbox(cbuf, src_parts, out_parts):
+    """(the Xbox table, {as-is, how}, None) or (None, None, reason) for one GC table:
+    read through its source parts (0xBEEF03 when it has one), re-pointed at the output
+    parts, written as retail's. `as-is` counts the source indices that still read right
+    on the output - the measure of what the re-encode moved."""
+    c = jsp_coll(cbuf)
+    if c is None:
+        return None, None, "does not parse"
+    if c["strip"] is not None and c["tris"]:
+        src = coll_gc_strips(c, src_parts)
+        if src is None:
+            return None, None, "0xBEEF03 != its parts' totalIndices"
+    else:
+        src = clump_strips(src_parts)
+    want = coll_resolve(c["tris"], src)
+    outs = clump_strips(out_parts)
+    tris, how = coll_remap(c["tris"], want, outs)
+    if tris is None:
+        return None, None, how
+    as_is = sum(a == b for a, b in zip(coll_resolve(c["tris"], outs), want))
+    return jsp_coll_xbox(c, tris), {"as-is": as_is, "how": how}, None
+
+
+def jsp_units(data, entries):
+    """(collision tables [(name, payload)], clump parts {stem: [payload]}) of one
+    archive, every `JSP ` entry in table order: a table's parts are its own archive's
+    clumps of its stem, which is how the engine loads them."""
+    colls, parts = [], defaultdict(list)
+    for t, n, off, size in entries:
+        buf = payload(data, off, size) if t == "JSP " else None
+        cls = jsp_shape(buf)[0] if buf else ""
+        if cls.startswith("jsp-coll"):
+            colls.append((n, buf))
+        elif cls in ("jsp-clump", "jsp-clump-native"):
+            parts[jsp_stem(n)].append(buf)
+    return colls, parts
+
+
+def jsp_coll_census(recs, detail):
+    """Phase 3 item 3, read-only (F58): every collision table of both trees, decoded
+    and read through its clump. The mod's GC table is set against retail's twin - the
+    tables themselves after the byte swap, 0xBEEF03 against retail's clump expanded,
+    and every triangle read through 0xBEEF03 against retail's read through its clump.
+    `JSP-coll` rows in --tsv. Returns the tallies, printed by geom_verb."""
+    tab, tri = Counter(), Counter()
+    base_of = base_index(recs)
+
+    def read(root, rel):
+        with open(os.path.join(root, rel), "rb") as fh:
+            data = fh.read()
+        return jsp_units(data, parse_entries(data))
+
+    cache = {}
+
+    def retail(rel):
+        if rel not in cache:
+            cache[rel] = read(GAME_ROOT, rel)
+        return cache[rel]
+
+    def tally(side, c, want):
+        tri[f"{side}: triangles"] += len(want)
+        tri[f"{side}: out of range"] += sum(w is None for w in want)
+        tri[f"{side}: zero-area"] += sum(w is not None and len(set(w)) < 3 for w in want)
+        tri[f"{side}: flag 0x2 = meshVertIndex parity"] += sum(
+            bool(f & 2) == bool(m & 1) for _a, m, f, _p, _x in c["tris"])
+
+    for rec in sorted((r for r in recs.values() if r["tree"] == "base" and is_valid(r)),
+                      key=lambda r: r["rel"]):
+        colls, parts = retail(rec["rel"])
+        for n, buf in colls:
+            c = jsp_coll(buf)
+            for t, ver in (c["vers"].items() if c else ()):
+                tab[f"retail: section {t:#x} version {ver:#010x}"] += 1
+            tab["retail: " + ("does not parse" if c is None else
+                              f"{'BE' if c['be'] else 'LE'}, "
+                              f"{'0xBEEF03' if c['strip'] is not None else 'no 0xBEEF03'}")] += 1
+            if c:
+                tally("retail", c, coll_resolve(c["tris"], clump_strips(parts[jsp_stem(n)])))
+
+    for rec in sorted((r for r in recs.values() if r["tree"] == "mod" and is_valid(r)),
+                      key=lambda r: r["rel"]):
+        rel = rec["rel"]
+        colls, parts = read(MOD_ROOT, rel)
+        for n, buf in colls:
+            c = jsp_coll(buf)
+            v = []
+            if c is None:
+                tab["mod: does not parse"] += 1
+                detail.append(f"JSP-coll\t{rel}\t{n}\t-\t-\tdoes not parse")
+                continue
+            for t, ver in c["vers"].items():
+                tab[f"mod: section {t:#x} version {ver:#010x}"] += 1
+            mine = parts[jsp_stem(n)]
+            kind = (f"{'BE' if c['be'] else 'LE'}, "
+                    f"{'0xBEEF03' if c['strip'] is not None else 'no 0xBEEF03'}"
+                    f"{', empty' if not c['tris'] else ''}")
+            tab["mod: " + kind] += 1
+            src = coll_gc_strips(c, mine) if c["strip"] is not None else clump_strips(mine)
+            if c["strip"] is not None and c["tris"]:
+                v.append("0xBEEF03 = parts' totalIndices" if src is not None
+                         else "0XBEEF03 != PARTS' TOTALINDICES")
+                tab["mod: " + v[-1]] += 1
+            want = coll_resolve(c["tris"], src)
+            tally("mod", c, want)
+            pair = f"JSP :{n}"
+            rr = rel if any(m == n for m, _b in (retail(rel)[0] if os.path.exists(
+                os.path.join(GAME_ROOT, rel)) else [])) else twin_rel(rel, base_of.get(pair))
+            rb = next((b for m, b in retail(rr)[0] if m == n), None) if rr else None
+            r = jsp_coll(rb) if rb else None
+            if r is None:
+                v.append("no twin")
+            else:
+                rparts = retail(rr)[1][jsp_stem(n)]
+                rs = clump_strips(rparts)
+                v.append("table = retail's after the swap" if (c["nodes"], c["tris"], c["head"])
+                         == (r["nodes"], r["tris"], r["head"]) else
+                         "triangle count differs" if len(c["tris"]) != len(r["tris"])
+                         else "table differs")
+                if c["strip"] is not None and c["tris"]:
+                    v.append("0xBEEF03 = retail clump expanded" if c["strip"] ==
+                             [p for s in reversed(rs) if s for p in s] else
+                             "0xBEEF03 != retail clump expanded")
+                if len(c["tris"]) == len(r["tris"]):
+                    rw = coll_resolve(r["tris"], rs)
+                    same = sum(a is not None and a == b for a, b in zip(want, rw))
+                    tri["mod vs retail twin: triangles compared"] += len(want)
+                    tri["mod vs retail twin: same positions, same winding"] += same
+            for k in v[1 if c["strip"] is not None and c["tris"] else 0:]:
+                tab[f"mod vs twin: {k}"] += 1
+            detail.append(f"JSP-coll\t{rel}\t{n}\t-\t{len(c['tris'])}\t{kind}; " + "; ".join(v))
+    return tab, tri
+
+
 # Section verdicts the re-encode is allowed to change (F52), and nothing else.
 GEOM_GONE_OK = {("only in mod", "Clump/GeomList/Geometry/Ext/NativeData"),
                 ("atomic skin type (mod vs retail)", "1 vs 2 (MatEffects)")}
@@ -3526,8 +3851,14 @@ def geom_transcode_verb(recs, args):
     Byte equality with retail is reported, not required: retail's strips and vertex
     order are its own stripification (F55), not the GC display lists'.
 
+    Phase 3 item 3 (F59): every collision table is re-pointed at its stem's output
+    parts and written as retail's (collision_to_xbox), keyed by its own assetID in
+    the same index; the oracle reads it back through the output parts against the
+    source's reading and against retail's twin. coll-flags.tsv lists the tables whose
+    zero-area triangles took another zero-area window, for the emulator run.
+
     index.tsv is the driver's (`mod_rel, asset_id, payload`); refused.tsv lists the
-    assets that keep their native bytes.
+    assets that keep their GameCube bytes.
     """
     if not os.path.isdir(MOD_ROOT) or not os.path.isdir(GAME_ROOT):
         print("geom: an input tree is missing; see GAME_ROOT/MOD_ROOT", file=sys.stderr)
@@ -3556,6 +3887,7 @@ def geom_transcode_verb(recs, args):
 
     occ, refused, src, twin = Counter(), Counter(), Counter(), Counter()
     index, refusals, problems = [], [], []
+    ctab, coll, cflags = Counter(), Counter(), []     # item 3: collision tables (F59)
 
     def check_source(label, sbuf, nbuf):
         """The source answer key, geometry by geometry, for one re-encoded asset."""
@@ -3639,6 +3971,57 @@ def geom_transcode_verb(recs, args):
         if len(spairs) == 1:
             twin[f"{fam} payload byte-identical to retail"] += spairs[0][1] == rbuf
 
+    def check_coll(label, rel, n, sbuf, obuf, sp):
+        """Both answer keys for one rewritten table (F59): re-read from its own bytes,
+        through the output parts, it must read as the source does through its own
+        (0xBEEF03 on GC) - and as retail's twin table reads through retail's clump."""
+        c, x = jsp_coll(sbuf), jsp_coll(obuf)
+        if x is None or x["be"] or x["strip"] is not None:
+            coll["OUTPUT NOT AN XBOX TABLE"] += 1
+            problems.append(f"{label}: output is not an Xbox table")
+            return
+        srcs = [a for a, _b in sp]
+        want = coll_resolve(c["tris"], coll_gc_strips(c, srcs) if c["strip"] is not None
+                            and c["tris"] else clump_strips(srcs))
+        got = coll_resolve(x["tris"], clump_strips([b for _a, b in sp]))
+        moved = [t[0] != u[0] for t, u in zip(x["tris"], c["tris"])]
+        kept = (x["nodes"], x["head"], [(f & ~2, p, i) for _a, _m, f, p, i in x["tris"]]) == \
+               (c["nodes"], c["head"], [(f & ~2, p, i) for _a, _m, f, p, i in c["tris"]]) \
+            and len(x["tris"]) == len(c["tris"]) \
+            and all(w and len(set(w)) < 3 for w, mv in zip(want, moved) if mv)
+        coll["tables: tree, matIndex, flags kept; atoms but zero-area" if kept
+             else "TABLES: TREE CHANGED"] += 1
+        coll["triangles: atomIndex moved (zero-area only)"] += sum(moved)
+        if not kept:
+            problems.append(f"{label}: tree, matIndex, flags or a face's atomIndex changed")
+
+        def verdict(w, g, prefix=""):
+            if g == w:
+                return prefix + ("reads as retail's twin" if prefix else "reads as its source")
+            if g and w and len(set(w)) < 3 and len(set(g)) < 3:
+                return prefix + "zero-area, reads another zero-area window"
+            return prefix + "READS OTHER POSITIONS"
+        vs = [verdict(w, g) for w, g in zip(want, got)]
+        coll.update(vs)
+        if "READS OTHER POSITIONS" in vs:
+            problems.append(f"{label}: triangles read other positions than their source's")
+        here = os.path.exists(os.path.join(GAME_ROOT, rel)) and any(
+            p == f"JSP :{n}" for p, _b in retail(rel))
+        rr = rel if here else twin_rel(rel, base_of.get(f"JSP :{n}"))
+        rb = next((b for p, b in retail(rr) if p == f"JSP :{n}" and b
+                   and jsp_shape(b)[0].startswith("jsp-coll")), None) if rr else None
+        r = jsp_coll(rb) if rb else None
+        if r is None:
+            coll["retail: no twin"] += 1
+            return
+        if len(r["tris"]) != len(x["tris"]):
+            coll["retail: triangle count differs (not judged)"] += 1
+            return
+        rw = coll_resolve(r["tris"], clump_strips(
+            [b for p, b in retail(rr) if p.startswith("JSP :") and is_clump(b)
+             and jsp_stem(p[5:]) == jsp_stem(n)]))
+        coll.update(verdict(w, g, "retail: ") for w, g in zip(rw, got))
+
     def modl_secs(rbuf):
         def f(bufs):
             d = [(None, *geometry_vertices(bufs[0], g)) for g in geometry_list(bufs[0])]
@@ -3656,6 +4039,7 @@ def geom_transcode_verb(recs, args):
             rel = rec["rel"]
             data = read(MOD_ROOT, rel)
             groups, first_name, native_stems = defaultdict(list), {}, set()
+            cparts, colls = defaultdict(list), []     # item 3: tables and their parts
             for e in parse_ahdr(data):
                 t, n = e["type"], e["name"]
                 if t not in ("MODL", "JSP "):
@@ -3680,6 +4064,11 @@ def geom_transcode_verb(recs, args):
                             with open(os.path.join(sub, fn), "wb") as fh:
                                 fh.write(new)
                             index.append((rel, str(e["id"]), sub[len(emit) + 1:] + os.sep + fn))
+                if t == "JSP " and buf:
+                    if jsp_shape(buf)[0].startswith("jsp-coll"):
+                        colls.append((e, buf))
+                    elif is_clump(buf):
+                        cparts[jsp_stem(n)].append((buf, new if new is not None else buf))
                 if not args.oracle:
                     continue
                 if t == "JSP ":
@@ -3698,6 +4087,33 @@ def geom_transcode_verb(recs, args):
                     twin["MODL no twin"] += 1
                     continue
                 check_twin("MODL", label, [(buf, new)], rbuf, modl_secs(rbuf))
+            for e, buf in colls:
+                n, label = e["name"], f"{rel}::JSP :{e['name']} ({e['id']})"
+                sp = cparts[jsp_stem(n)]
+                ctab["tables"] += 1
+                out, info, why = collision_to_xbox(buf, [a for a, _b in sp], [b for _a, b in sp])
+                if out is None:
+                    refused[f"JSPInfo: {why}"] += 1
+                    refusals.append((rel, str(e["id"]), why))
+                    continue
+                ctab["triangles"] += len(jsp_coll(buf)["tris"])
+                ctab["GC indices still right on the output (as-is)"] += info["as-is"]
+                for k, c in info["how"].items():
+                    ctab[f"remapped: {k}"] += c
+                odd = {k: c for k, c in info["how"].items()
+                       if k.startswith(("a rotation", "zero-area, another", "zero-area, empty"))}
+                if odd:
+                    cflags.append((rel, str(e["id"]), n,
+                                   ", ".join(f"{k} {c}" for k, c in sorted(odd.items()))))
+                if emit:
+                    sub = os.path.join(emit, rel.replace("/", os.sep))
+                    os.makedirs(sub, exist_ok=True)
+                    fn = f"{e['id']}.bin"
+                    with open(os.path.join(sub, fn), "wb") as fh:
+                        fh.write(out)
+                    index.append((rel, str(e["id"]), sub[len(emit) + 1:] + os.sep + fn))
+                if args.oracle:
+                    check_coll(label, rel, n, buf, out, sp)
             if not args.oracle:
                 continue
             groups = {k: v for k, v in groups.items() if k in native_stems
@@ -3722,16 +4138,26 @@ def geom_transcode_verb(recs, args):
         return 2
 
     total = sum(occ.values())
+    ngeom_bad = sum(c for k, c in refused.items() if not k.startswith("JSPInfo"))
     print(f"geom: {total} native occurrences (MODL {occ['MODL']}, JSP {occ['JSP']}), "
-          f"{total - sum(refused.values())} re-encoded, {sum(refused.values())} refused")
+          f"{total - ngeom_bad} re-encoded, {ngeom_bad} refused")
     for k, c in refused.most_common():
         print(f"  ! {k:60s} {c:>6}")
+    ncoll_bad = sum(c for k, c in refused.items() if k.startswith("JSPInfo"))
+    print(f"geom: {ctab['tables']} collision tables (F59), {ctab['tables'] - ncoll_bad} "
+          f"re-pointed at the output clump and written as retail's")
+    for k, c in sorted(ctab.items()):
+        if k != "tables":
+            print(f"   {k:56s} {c:>7}")
     if args.oracle:
         for title, tally in (("source (output decoded vs the mod's own bytes)", src),
                              ("retail twin", twin)):
             print(f"\noracle, {title}:")
             for k, c in sorted(tally.items()):
                 print(f"   {k:56s} {c:>6}")
+        print("\noracle, collision tables (output read through the output clump):")
+        for k, c in sorted(coll.items()):
+            print(f"   {k:56s} {c:>7}")
         print("NOTE: numTriangles short of the stub = zero-area triangles the strips do "
               "not carry (F46); retail's strips are its own (F55).")
         for p in problems[:40]:
@@ -3748,7 +4174,12 @@ def geom_transcode_verb(recs, args):
             fh.write("mod_rel\tasset_id\treason\n")
             for row in refusals:
                 fh.write("\t".join(row) + "\n")
-        print(f"\nemit: {emit} ({len(index)} payloads + index.tsv, refused.tsv)")
+        with open(os.path.join(emit, "coll-flags.tsv"), "w", encoding="utf-8") as fh:
+            fh.write("mod_rel\tasset_id\tname\tremapped_by\n")
+            for row in cflags:
+                fh.write("\t".join(row) + "\n")
+        print(f"\nemit: {emit} ({len(index)} payloads + index.tsv, refused.tsv, "
+              f"coll-flags.tsv)")
     return 1 if problems else 0
 
 
@@ -5087,6 +5518,61 @@ def selftest():
           f"sections gone {sorted(gone)}, new {sorted(came)} - want only NativeData gone")
     bad += 0 if ok else 1
 
+    # Phase 3 item 3 (F58): a collision triangle is a window of its atomic's BinMesh
+    # index list expanded to positions (the decomp's xJSP_MultiStreamRead); the GC
+    # table ships that expansion as 0xBEEF03 - retail's clump's, atomics reversed.
+    def _b101_jsp(root, cls):
+        with open(os.path.join(root, "b1", "b101.HOP"), "rb") as fh:
+            d = fh.read()
+        return [payload(d, o, s) for t, _n, o, s in parse_entries(d)
+                if t == "JSP " and jsp_shape(payload(d, o, s))[0].startswith(cls)]
+    mcoll, rcoll = _b101_jsp(MOD_ROOT, "jsp-coll"), _b101_jsp(GAME_ROOT, "jsp-coll")
+    bparts, rparts = _b101_jsp(MOD_ROOT, "jsp-clump"), _b101_jsp(GAME_ROOT, "jsp-clump")
+    c = jsp_coll(mcoll[0]) if mcoll else None
+    r = jsp_coll(rcoll[0]) if rcoll else None
+    ok, got, near = False, 0, 0
+    if c and r:
+        rs = clump_strips(rparts)
+        want = coll_resolve(r["tris"], rs)
+        src = coll_gc_strips(c, bparts)
+        got = sum(a == b for a, b in zip(coll_resolve(c["tris"], src), want))
+        moved = [(a, m + (k == 0), f, p, x) for k, (a, m, f, p, x) in enumerate(c["tris"])]
+        near = sum(a == b for a, b in zip(coll_resolve(moved, src), want))
+        ok = (c["be"] and not r["be"] and len(want) == 8657 and got == 8657 and near == 8656
+              and c["strip"] == [p for s in reversed(rs) for p in s])
+    print(f"  [{'ok' if ok else 'FAIL'}] JSP collision semantics, b101: {got} of the GC "
+          f"table's triangles, read through 0xBEEF03, are retail's read through retail's "
+          f"clump (want 8657); one meshVertIndex nudged reads {near} (want 8656)")
+    bad += 0 if ok else 1
+
+    # F59: the table re-pointed at the re-encoded clump and written as retail's (LE,
+    # CCOL, no 0xBEEF03). Its source indices unchanged and retail's section version
+    # word in place of the mod's (F24's word, kept as the mod has it), it is retail's
+    # table byte for byte - the writer is retail's format; remapped, every triangle
+    # reads its source.
+    ok, as_is, back, how = False, None, 0, {}
+    if c and r:
+        same = jsp_coll_xbox(dict(c, vers=r["vers"]), c["tris"]) == rcoll[0]
+        news = [reencode_clump(p)[0] for p in bparts]
+        out, info, why = collision_to_xbox(mcoll[0], bparts, news)
+        x = jsp_coll(out) if out else None
+        if x:
+            src = coll_gc_strips(c, bparts)
+            want = coll_resolve(c["tris"], src)
+            as_is = info["as-is"]
+            back = sum(a == b for a, b in zip(coll_resolve(x["tris"], clump_strips(news)), want))
+            how = dict(info["how"])
+            ok = (same and not x["be"] and x["strip"] is None and back == 8657
+                  and as_is < 8657 and x["nodes"] == c["nodes"]
+                  and [(a, f & ~2, p, i) for a, _m, f, p, i in x["tris"]]
+                  == [(a, f & ~2, p, i) for a, _m, f, p, i in c["tris"]])
+        print(f"  [{'ok' if ok else 'FAIL'}] collision to Xbox, b101: {why or ''}unremapped "
+              f"(retail's version word) = retail's bytes {same}; the GC indices read {as_is} on the re-encoded clump, "
+              f"remapped {back} (want 8657) {how}; tree, atoms, matIndex kept")
+    else:
+        print("  [FAIL] collision to Xbox, b101: no fixture")
+    bad += 0 if ok else 1
+
     print("\nSELFTEST " + ("OK" if not bad else f"FAILED ({bad})"))
     return 1 if bad else 0
 
@@ -5218,6 +5704,18 @@ def verify(recs):
                      and is_native_payload(data[e["off"]:e["off"] + e["size"]]))
         if native:
             problems.append(f"{native} MODL/JSP still carry native geometry (un-swept)")
+
+        # Collision (F59): a table left as the GameCube wrote it - big-endian, LOCC,
+        # 0xBEEF03 - points into strips the re-encoded clump no longer has.
+        gc_coll = 0
+        for e in oe:
+            if e["type"] == "JSP ":
+                b = data[e["off"]:e["off"] + e["size"]]
+                if jsp_shape(b)[0].startswith("jsp-coll"):
+                    c = jsp_coll(b)
+                    gc_coll += c is None or c["be"] or c["strip"] is not None
+        if gc_coll:
+            problems.append(f"{gc_coll} JSP collision tables still GameCube-shaped (un-swept)")
 
         if problems:
             bad.append(rel)

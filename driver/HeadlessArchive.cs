@@ -164,16 +164,18 @@ namespace BfbbConvert
         }
 
         /// <summary>The classes hport transcodes: RWTX (`rwtx --emit`); SND, SNDS
-        /// and the SNDI table that describes them (`sound --emit`); MODL and the
-        /// clump JSP (`geom --emit`). Not JSPInfo, which shares the JSP code but is
-        /// the collision table, nor BSP: neither carries native geometry.</summary>
+        /// and the SNDI table that describes them (`sound --emit`); MODL, the clump
+        /// JSP and JSPInfo - the collision table under the same JSP code, re-pointed at
+        /// the re-encoded clump (`geom --emit`, FORMAT.md F59). Not BSP, which carries
+        /// no native geometry.</summary>
         private static bool IsTranscodable(AssetType type) =>
             type == AssetType.Texture ||
             type == AssetType.Sound ||
             type == AssetType.SoundStream ||
             type == AssetType.SoundInfo ||
             type == AssetType.Model ||
-            type == AssetType.JSP;
+            type == AssetType.JSP ||
+            type == AssetType.JSPInfo;
 
         private static bool IsUnconvertable(Asset asset) =>
             asset.assetType == AssetType.SoundInfo ||
