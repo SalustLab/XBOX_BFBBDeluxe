@@ -180,6 +180,7 @@ placeholders. The decoder is checked against each payload's own stub triangle co
 equal, 131 short by zero-area triangles only). The materials, frames and extensions were
 measured next (`FORMAT.md` F49–F52): the skin is a GameCube encoding too, with
 weights quantized to 1/128, and one atomic flag follows MatEffects. The rest passes through.
+The level JSPs' other sections followed (F53–F54): only their geometry needs rebuilding.
 
 ## Layout
 

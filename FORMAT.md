@@ -340,7 +340,7 @@ facts close that, and two of them replace earlier accounts outright.
 | F30 | **The driver's SNDI rewrite is entirely two field classes — the header counts and the per-entry `Sound` assetID — and it is endianness, not a value change.** 23,106 differing bytes over 569,924 compared (4.054%), and every one is attributed: 14,740 bytes in `SND[Sound]` + 7,844 in `SNDS[Sound]` + the three header counts (nSND 266, nSNDS 192, nCIN 64) = 23,106 exactly. Nothing lands in any 16-bit field (`Loop`, `format`, `yn1`, `yn2`, `gain_factor`, the `coefs`) and nothing lands in `discarded` | `python hport.py sound`, which attributes every differing byte to the field it fell in via the vendor's read order. **This refutes the handoff of 2026-09-22 (its §3.1) both ways**: "16-bit values that wrap" and the `IM\x00-` → `IM\x00.` byte do not appear in the accounting, and "no byte-swapping of any kind" is wrong — the mechanism is the hardcoded big-endian reader (`AssetSNDI_GCN_V1.cs:126`) meeting the little-endian writer `Save()` hands it |
 | F31 | **The SNDI entry's declared length reproduces its payload's size under `ceil32(ceil(num_adpcm_nibbles/2))` for 91.43% of `SND ` and 93.36% of `SNDS` elements** — 39/133 and 39/96 archives exact. The residual is small and **not explained**: the largest single case is a table row declaring 4 bytes against a 256-byte payload, and `b1/b106.HOP` has three near-misses (8576/8568 ×2, 20512/20704). The relation is therefore well-supported and not a law | `python hport.py sound`; the 32-byte grid is the RWTX mip family (F21) but a different rule — `b1/b106.HOP` has a payload of 6406 B, which is not on it |
 | F32 | **A mod level's clump JSP and its retail twin are the same geometry: the mod's clump JSPs, grouped by name-stem, reproduce retail's per-geometry count list *element for element*.** 52 of 52 comparable stems, **13,418 geometries**, zero count mismatches, zero zero-geometry rows. A mod level is shipped split as `<level>0..N` beside a retail `<level>0`, and concatenating the mod's parts by stem gives retail's list exactly. **Corrected 2026-09-24:** the count compared is BinMeshPLG's `totalIndices` (the u32 at `0x050E`+8), not a vertex count as this row first said — `b1/b101.HOP::newscaster_bind.dff` reads 13 there over 12 vertices; the element-for-element conclusion is unaffected. **The value level is now measured: F48** — the decoder this row said the repository lacked was in the vendor tree all along (`NativeDataGC.cs`) | `python hport.py jsp --tsv tmp/jsp.tsv`; `--selftest` asserts the `hb01_hub_all_ext` stem against the retail twin, so a regression fails loudly instead of moving a residue count |
-| F32b | **One retail clump JSP has no mod counterpart at all: `hb/hb00.HOP::prolog_BSP` (with its `prolog_BSP0` sibling).** The DELUXE mod ships no JSP for that level. Nothing is missing from `out/` — the mod is the authority on its own content | `python hport.py jsp`'s `no-mod-group` verdict; the same walk lists both retail names |
+| F32b | **One retail clump JSP has no mod counterpart in its own archive: `hb/hb00.HOP::prolog_BSP` (with its `prolog_BSP0` sibling).** Nothing is missing from `out/` — the mod is the authority on its own content. **Corrected 2026-09-24 (F54):** "the DELUXE mod ships no JSP for that level" was wrong. The mod-only `hb/hb99.HOP` carries a *generic* `prolog_BSP0` that is **byte-identical** to retail's (2,726,760 B, same SHA-1). The same-archive walk could not see it | `python hport.py jsp`'s `no-mod-group` verdict; the same walk lists both retail names; the correction by a scratch SHA-1 of both payloads (2026-09-24) |
 
 Two corrections this measurement forced on earlier rows, besides F30's:
 
@@ -474,7 +474,30 @@ and Right-To-Render `2` under MatEffects (F52). Everything else passes through a
 frames and their order, HAnim, materials, textures and their flags, UserData, atomics. The
 sections the native export omits (Morph, SkyMipmap, a root HAnim) are variants retail ships
 without, so leaving them out is not a departure from retail; nothing here says the engine needs
-them. **Not measured yet:** the same sections in the native clump JSPs.
+them. The same sections in the native clump JSPs are §5i (F53–F54).
+
+## 5i. Clump JSP beyond geometry (F53–F54, measured 2026-09-24)
+
+Phase 3 item 1.2: §5h's question for the native level clumps. Every number here is re-derived by
+`python hport.py geom --tsv tmp/geom.tsv` (≈30 s, read-only). Its `JSP clump sections` block
+sets each paired stem whose geometry counts agree (69 of 70, all but `jf/jfc1.HOP`'s
+`db06_dream_bubble_patricks_mind`) against its retail clump. The mod's parts are rebased onto
+retail's one clump (`jsp_paths`): part *j*'s Geometry *i* and Atomic *i* become *i* plus the
+geometries and atomics of the parts before it. `JSP-sec` rows in the TSV carry one line per stem
+and verdict, with the count. Its census now also reads every JSP clump entry of both trees: 55
+retail, 253 mod native and 3 mod generic. `--selftest` asserts the rebase on
+`hb01_hub_all_ext` (three parts against one clump; one texture name nudged in part 1 reads alone).
+
+| # | fact | how it was measured |
+|---|---|---|
+| F53 | **A native level clump is retail's clump cut into parts, and nothing outside its geometry needs rebuilding.** Every one of the 69 stems ships **exactly 3 parts**, one frame each, and **all 207 frames are retail's one frame** (matrix and parent). Each geometry has one Atomic and one MatList with one Material, on both sides. **All 17,766 atomic Structs equal retail's** once their geometry index is rebased (frame index, flags and the last word included). The frame flag word is `03000200` on every JSP clump of both trees (311), unlike the MODL split of F51. **No JSP carries Right-To-Render or MatEffects** on either side (no atomic or material extension at all), so F52's one platform rule has nothing to apply to. The only mod-only section is the `NativeData` of every geometry (17,766), which is F46's geometry itself | `geom` (`JSP clump sections`: `atomic struct`, `frames`, `only in mod`; census `frame flag word`, `atomic skin type` with no JSP rows); `--selftest` (`JSP sections, hb01_hub_all_ext`) |
+| F54 | **What differs is two omitted variants, one flag with no level precedent in retail, and the mod's content.** **Omitted**, retail-only: Morph on every geometry (17,766), SkyMipmap on every texture (17,501) and the root frame's HAnim (69). Retail ships all three in 54 of its 55 clump JSPs. The exception is `hb/hb00.HOP::prolog_BSP0`, a whole level (623 geometries) that carries none of the three, so the engine demonstrably loads a level without them; they are optional, but on that one precedent only. **The flag:** the native export sets texture flag `0x10000` on all 17,501 textures (`06110100` against retail's `06110000`). Retail's levels never set it (0 of 14,340); retail's models do (871 of 8,055, F52). So unlike F52 for models, there is **no level precedent** for the flag, and what the bit means is not measured. **Noise:** the material Struct's +8 word, as in F52. **Content:** material colour in one stem (`bb/bbc1.HOP::bb01_downtown_bb_streets`, 399 materials, word +4 `ffaaffff` against `ffffffff`), and 100 texture names in 4 stems: `kelp_a` against retail's `kelp_A` (41, `kf/kf05.HOP`), and 59 `wireframe_*` / `tp_test` names where retail names a real texture (`bc/bc07.HOP`, `db/db05.HOP`). Whether those placeholder textures exist in their archives is not measured | `geom` (`only in retail`, `texture flags`, `material struct`, `texture name`; census `Morph sections`, `SkyMipmap sections`, `root frame HAnim`, `texture flag 0x10000`); the one exception and the differing words, by a scratch read of those payloads |
+
+**What this means for the re-encoder.** For a level clump it must write the generic Geometry with
+its BinMesh indices (F46), and nothing else: no skin, no Right-To-Render. Everything else passes
+through as the mod has it, part by part. Two things are left open for item 1.3 to decide: texture
+flag `0x10000` (the mod's value, which no retail level ships, or retail's) and the three omitted
+variants (optional on a single retail level).
 
 ## 6. `.HIP` and `.HOP` are INDEPENDENT archives
 
@@ -527,7 +550,7 @@ an empty asset, not an external pointer. This reads every archive (~3.2 GB), so 
 is deliberately **not** part of `--selftest`.
 
 **Numbering.** `F`-numbers belong to this file and form a single contiguous series,
-**F1–F52**, plus **F32b**, a sub-fact of F32 — every number means exactly one thing. `PLAN.md`'s conversion and tooling
+**F1–F54**, plus **F32b**, a sub-fact of F32 — every number means exactly one thing. `PLAN.md`'s conversion and tooling
 facts use a separate **`P`** series (P1–P6), so the two documents can be cited side by
 side without ambiguity. `hport.py:29` used to read `"SNDS added in F12"`, a fact
 number that never existed; the SNDS fact is part of **F9** and the citation has been

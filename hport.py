@@ -2770,8 +2770,7 @@ def modl_sections(buf, rbuf, mods, rets):
     reported as a difference: a material's +8 word and bytes after a string's NUL
     are uninitialised memory on both sides (F52)."""
     mp, rp = dict(rw_paths(buf)), dict(rw_paths(rbuf))
-    out = [("only in mod", path_label(p)) for p in sorted(mp.keys() - rp.keys())]
-    out += [("only in retail", path_label(p)) for p in sorted(rp.keys() - mp.keys())]
+    out = only_in(mp, rp)
     for i, ((_s, m, _w), (_t, r, _x)) in enumerate(zip(mods, rets)):
         gk, why = gc_skin(skin_body(buf, i), stub_vertices(buf, i))
         rk, rwhy = rw_skin(skin_body(rbuf, i), stub_vertices(rbuf, i))
@@ -2790,6 +2789,19 @@ def modl_sections(buf, rbuf, mods, rets):
     out.append(("frames", frame_tree_verdict(fm, fr)))
     hier = [[h for _m, _p, h in fs if h and len(h) > 12] for fs in (fm, fr)]
     out.append(("HAnim hierarchy", "equal" if hier[0] == hier[1] else "differs"))
+    return out + section_verdicts(mp, rp)
+
+
+def only_in(mp, rp):
+    """The sections one side has and the other does not, by path."""
+    out = [("only in mod", path_label(p)) for p in sorted(mp.keys() - rp.keys())]
+    return out + [("only in retail", path_label(p)) for p in sorted(rp.keys() - mp.keys())]
+
+
+def section_verdicts(mp, rp):
+    """[(section, verdict)] for the sections both path dicts hold: materials,
+    textures, MatEffects, Right-To-Render (F52). MODL and JSP share it."""
+    out = []
     for p, b in mp.items():
         rb = rp.get(p)
         if rb is None:
@@ -2815,6 +2827,62 @@ def modl_sections(buf, rbuf, mods, rets):
                         f"{struct.unpack_from('<I', rb, 4)[0]}"
                         f"{' (MatEffects)' if fx else ''}"))
     return out
+
+
+def _clump_atomics(paths):
+    return sum(1 for p in paths if len(p) == 2 and p[1][0] == RW_ATOMIC)
+
+
+def jsp_paths(parts):
+    """The rw_paths of a stem's mod clumps as if they were retail's one clump (F32):
+    part j's Geometry i and Atomic i become i plus the geometries and atomics of
+    the parts before it. Clump-level sections (Clump Struct, FrameList, the GeomList
+    Struct, Clump Ext) are part 0's; jsp_sections judges every part's frames."""
+    out, g, a = {}, 0, 0
+    for j, buf in enumerate(parts):
+        paths = dict(rw_paths(buf))
+        for p, b in paths.items():
+            if len(p) > 1 and p[1][0] == RW_ATOMIC:
+                p = p[:1] + ((RW_ATOMIC, p[1][1] + a),) + p[2:]
+            elif len(p) > 2 and p[2][0] == RW_GEOMETRY:
+                p = p[:2] + ((RW_GEOMETRY, p[2][1] + g),) + p[3:]
+            elif j:
+                continue
+            out[p] = b
+        g += len(geometry_list(buf))
+        a += _clump_atomics(paths)
+    return out
+
+
+def jsp_sections(parts, rbuf):
+    """[(section, verdict)] for a stem's native clump JSPs against retail's clump,
+    the geometry counts already equal - Phase 3 item 1.2, modl_sections' question
+    for levels. Paired by the concatenated geometry and atomic index (jsp_paths);
+    `atomic struct` compares frameIndex, geometryIndex (rebased) and flags, then
+    the last word; `frames` asks whether every part's frames are retail's."""
+    mp, rp = jsp_paths(parts), dict(rw_paths(rbuf))
+    out = only_in(mp, rp)
+    g = a = 0
+    for buf in parts:
+        paths = dict(rw_paths(buf))
+        na = _clump_atomics(paths)
+        for i in range(na):
+            b = paths.get(((RW_CLUMP, 0), (RW_ATOMIC, i), (RW_STRUCT, 0)))
+            rb = rp.get(((RW_CLUMP, 0), (RW_ATOMIC, a + i), (RW_STRUCT, 0)))
+            if not b or not rb or len(b) < 16 or len(b) != len(rb):
+                out.append(("atomic struct", "differs"))
+                continue
+            f, gi = struct.unpack_from("<II", b)
+            b = struct.pack("<II", f, gi + g) + b[8:]
+            out.append(("atomic struct", "equal (geometry index rebased)" if b == rb else
+                        "equal but the last word" if b[:12] == rb[:12] else "differs"))
+        g += len(geometry_list(buf))
+        a += na
+    fm = [f[:2] for buf in parts for f in rw_frames(buf)]
+    fr = [f[:2] for f in rw_frames(rbuf)]
+    out.append(("frames", f"{len(fm)} in {len(parts)} parts vs {len(fr)}: " +
+                ("every one retail's" if fr and all(f in fr for f in fm) else "differs")))
+    return out + section_verdicts(mp, rp)
 
 
 def modl_census(buf):
@@ -2884,6 +2952,11 @@ def geom_verb(recs, args):
     every MODL payload of both trees is censused (modl_census), which is what
     says whether retail itself ships a variant. Exit 1 also on a native skin that
     does not parse or a skin that disagrees with its twin over an exact geometry.
+
+    Phase 3 item 1.2: every paired JSP stem whose geometry counts agree is set
+    against its retail clump the same way (jsp_sections - its parts rebased onto
+    the one clump; `JSP-sec` rows in --tsv, one per stem and verdict, count = how
+    many), and every JSP clump entry of both trees joins the census.
     """
     if not os.path.isdir(GAME_ROOT) or not os.path.isdir(MOD_ROOT):
         print("geom: an input tree is missing; see GAME_ROOT/MOD_ROOT", file=sys.stderr)
@@ -2951,6 +3024,7 @@ def geom_verb(recs, args):
     geo = {"MODL": Counter(), "JSP ": Counter()}
     occ = {"MODL": Counter(), "JSP ": Counter()}
     secs = defaultdict(Counter)       # MODL payload sections, twinned (F49-F52)
+    jsecs = defaultdict(Counter)      # JSP clump sections, by stem (item 1.2)
     census = defaultdict(Counter)     # (fact, class) -> value counts, every MODL
     detail = []
 
@@ -2994,6 +3068,14 @@ def geom_verb(recs, args):
             data, entries = read(MOD_ROOT, rel)
             seen = set()
             groups = defaultdict(list)       # JSP stem -> concatenated geometries
+            parts = defaultdict(list)        # JSP stem -> its clump payloads, in order
+
+            def stem_sections(name, stem, mods, rets, rbuf):
+                if len(mods) != len(rets):
+                    return
+                for (sec, v), c in sorted(Counter(jsp_sections(parts[stem], rbuf)).items()):
+                    jsecs[sec][v] += c
+                    detail.append(f"JSP-sec\t{rel}\t{name}\t-\t{c}\t{sec}: {v}")
             native_stems, first_name = set(), {}
             for t, n, off, size in entries:
                 pair = f"{t}:{n}"
@@ -3011,7 +3093,9 @@ def geom_verb(recs, args):
                     cls = jsp_shape(buf)[0] if buf else "empty"
                     if cls in ("jsp-clump", "jsp-clump-native"):
                         groups[jsp_stem(n)].extend(decode(buf, True))
+                        parts[jsp_stem(n)].append(buf)
                         first_name.setdefault(jsp_stem(n), n)
+                        take_census("jsp mod", buf)
                     if cls == "jsp-clump-native":
                         native_stems.add(jsp_stem(n))
                         occ["JSP "]["native"] += first
@@ -3046,8 +3130,9 @@ def geom_verb(recs, args):
                         continue
                     mods = groups.pop(jsp_stem(n), None)
                     if mods is not None:
-                        occ["JSP "]["stem:" + judge("JSP ", rel, n, mods,
-                                                    decode(rbuf, False))] += 1
+                        rets = decode(rbuf, False)
+                        occ["JSP "]["stem:" + judge("JSP ", rel, n, mods, rets)] += 1
+                        stem_sections(n, jsp_stem(n), mods, rets, rbuf)
             for stem, mods in sorted(groups.items()):
                 pair = f"JSP :{first_name[stem]}"
                 rr = twin_rel(rel, base_of.get(pair))
@@ -3057,13 +3142,19 @@ def geom_verb(recs, args):
                     occ["JSP "]["stem:no-twin"] += 1
                     detail.append(f"JSP\t{rel}\t{stem}\t-\t{len(mods)}\tno-twin")
                     continue
-                occ["JSP "]["stem:" + judge("JSP ", rel, f"{pair[5:]} @ {rr}", mods,
-                                            decode(rbuf, False))] += 1
+                rets = decode(rbuf, False)
+                occ["JSP "]["stem:" + judge("JSP ", rel, f"{pair[5:]} @ {rr}", mods, rets)] += 1
+                stem_sections(f"{pair[5:]} @ {rr}", stem, mods, rets, rbuf)
         for rec in sorted((r for r in recs.values() if r["tree"] == "base" and is_valid(r)),
                           key=lambda r: r["rel"]):
             data, entries = read(GAME_ROOT, rec["rel"])
             seen = set()
             for t, n, off, size in entries:
+                if t == "JSP ":
+                    buf = payload(data, off, size)
+                    if buf and jsp_shape(buf)[0] in ("jsp-clump", "jsp-clump-native"):
+                        take_census("jsp retail", buf)
+                    continue
                 if t != "MODL" or n in seen:
                     continue
                 seen.add(n)
@@ -3094,7 +3185,14 @@ def geom_verb(recs, args):
         print(f"   {sec}")
         for k, c in sorted(secs[sec].items(), key=lambda kv: (-kv[1], kv[0])):
             print(f"     {k:60s} {c:>6}")
-    print("\ncensus: every MODL payload once per archive, by tree and kind")
+    print("\ngeom: JSP clump sections, a stem's native parts vs retail's clump "
+          "(geometry counts equal)")
+    for sec in sorted(jsecs):
+        print(f"   {sec}")
+        for k, c in sorted(jsecs[sec].items(), key=lambda kv: (-kv[1], kv[0])):
+            print(f"     {k:60s} {c:>6}")
+    print("\ncensus: every MODL payload once per archive, every JSP clump entry, "
+          "by tree and kind")
     for fact in sorted({f for f, _c in census}):
         print(f"   {fact}")
         for cls in sorted(c for f, c in census if f == fact):
@@ -4307,6 +4405,38 @@ def selftest():
     ok = got == "sibling order" and moved == "differs"
     print(f"  [{'ok' if ok else 'FAIL'}] frame tree, king_neptune_bind: {got!r} "
           f"(want 'sibling order'); one frame reparented reads {moved!r} (want 'differs')")
+    bad += 0 if ok else 1
+
+    # Phase 3 item 1.2: the same stem's clump sections, the mod's three parts rebased
+    # onto retail's one clump. The nudged name sits in part 1, so it reads alone only
+    # if part 1's geometry 0 really pairs with retail's geometry 135.
+    def _stem_clumps(root, want):
+        with open(os.path.join(root, "hb", "hb01.HOP"), "rb") as fh:
+            d = fh.read()
+        out = []
+        for t, n, off, size in parse_entries(d):
+            buf = payload(d, off, size)
+            if t == "JSP " and want(n) and jsp_shape(buf)[0].startswith("jsp-clump"):
+                out.append(buf)
+        return out
+
+    parts = _stem_clumps(MOD_ROOT, lambda n: jsp_stem(n) == "hb01_hub_all_ext")
+    rclump = (_stem_clumps(GAME_ROOT, lambda n: n == "hb01_hub_all_ext0") or [b""])[0]
+    got = Counter(jsp_sections(parts, rclump)) if len(parts) == 3 else Counter()
+    nudged = None
+    if len(parts) == 3:
+        nm = next(b for p, b in rw_paths(parts[1]) if p[-2:][0][0] == RW_TEXTURE
+                  and p[-1][0] == 0x02).split(b"\0")[0]
+        moved = parts[1].replace(nm + b"\0", nm[:-1] + bytes([nm[-1] ^ 1]) + b"\0", 1)
+        nudged = Counter(jsp_sections([parts[0], moved, parts[2]], rclump))
+        nudged = nudged[("texture name", "differs")]
+    ok = (got[("texture name", "equal")] == 572 and not got[("texture name", "differs")]
+          and got[("atomic struct", "equal (geometry index rebased)")] == 296
+          and nudged == 1)
+    print(f"  [{'ok' if ok else 'FAIL'}] JSP sections, hb01_hub_all_ext: texture names "
+          f"{got[('texture name', 'equal')]} equal (want 572: name and mask of 286), atomics "
+          f"{got[('atomic struct', 'equal (geometry index rebased)')]} (want 296); one name "
+          f"nudged in part 1 reads {nudged} differing (want 1)")
     bad += 0 if ok else 1
 
     print("\nSELFTEST " + ("OK" if not bad else f"FAILED ({bad})"))
