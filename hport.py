@@ -7,9 +7,9 @@ Durable state: ledger.jsonl (L1/L2). No other file stores state; convert-log.jso
 is a derived cache - losing it costs time, not truth.
 
 Verbs: scan | convert | residual | verify | compare | classify | rwtx | sound | csn
-       | jsp | geom | package | report
+       | jsp | geom | package | xmv | report
 Implemented: scan | report | residual | convert | verify | compare | classify
-             | rwtx | sound | jsp | geom | csn | package | --selftest
+             | rwtx | sound | jsp | geom | csn | package | xmv | --selftest
 Phases: 0 = scan/report/selftest, 1 = convert, 3 = compare + classify + jsp (all
         measure-only) and rwtx, sound, geom (measure-only unless --emit), 4 = verify
         (done early - the Phase 2 sweep is unverifiable without it), 5 = package
@@ -5433,6 +5433,436 @@ def rwtx_oracle(recs, made):
         print(f"  - {k:18s} {c:>6}")
 
 
+# ------------------------------------------------ XMV video (Phase 3 item 4b)
+# The Xbox's movie container (FORMAT.md F67). FFmpeg's libavformat/xmv.c is its only
+# open description, and it only reads. Little-endian throughout, unlike HIP/HOP: a
+# 36-byte header + 12 bytes per audio track, then a chain of packets, each ending on a
+# 4 KiB file boundary. A packet: next packet's size, the video word (size | frames << 23
+# | extradata << 31), its time in ms, one size word per audio track; then the video
+# (extradata word, frames, zero pad) and each track's audio. The video size counts the
+# audio size words - the "4 bytes short per track" xmv.c works around.
+
+XMV_ALIGN = 0x1000
+
+
+def xmv_parse(buf):
+    """{max_packet, version, width, height, duration, flags, tracks, packets} - the
+    parts only. A track is (codec, channels, rate, bits, flags); a packet is {time,
+    extradata (None or the word), frames: [(stamp, payload)], audio: [bytes per track]}.
+    Every size, count and pad is left out because xmv_build derives it; a byte neither
+    kept nor derivable (a non-zero pad, a chain that misses the end) is a ValueError."""
+    if len(buf) < 36 or buf[12:16] != b"xobX":
+        raise ValueError("not an XMV: no xobX at 12")
+    _next, first_end, max_packet = struct.unpack_from("<3I", buf, 0)
+    version, width, height, duration = struct.unpack_from("<4I", buf, 16)
+    na, flags = struct.unpack_from("<2H", buf, 32)
+    tracks = [struct.unpack_from("<HHIHH", buf, 36 + 12 * i) for i in range(na)]
+    off, size, packets = 36 + 12 * na, first_end - (36 + 12 * na), []
+    while True:
+        end = off + size
+        if size < 12 + 4 * na or end > len(buf):
+            raise ValueError(f"packet at 0x{off:x}: size {size} leaves the file")
+        nxt, word, time_ = struct.unpack_from("<3I", buf, off)
+        asizes = struct.unpack_from(f"<{na}I", buf, off + 12)
+        if any(s >> 23 for s in asizes):
+            raise ValueError(f"packet at 0x{off:x}: audio size word {asizes} has high bits")
+        q = off + 12 + 4 * na
+        extradata = None
+        if word >> 31:
+            extradata = struct.unpack_from("<I", buf, q)[0]
+            q += 4
+        frames = []
+        for _ in range((word >> 23) & 0xFF):
+            head = struct.unpack_from("<I", buf, q)[0]
+            n = (head & 0x1FFFF) * 4 + 4
+            frames.append((head >> 17, buf[q + 4:q + 4 + n]))
+            q += 4 + n
+        vend = off + 12 + (word & 0x7FFFFF)
+        if q > vend or buf[q:vend].strip(b"\0") or vend + sum(asizes) != end:
+            raise ValueError(f"packet at 0x{off:x}: video ends at 0x{q:x}, its field says "
+                             f"0x{vend:x}, audio {sum(asizes)} B, packet end 0x{end:x}")
+        audio, a = [], vend
+        for s in asizes:
+            audio.append(buf[a:a + s])
+            a += s
+        packets.append({"time": time_, "extradata": extradata, "frames": frames, "audio": audio})
+        if not nxt:
+            break
+        off, size = end, nxt
+    if end != len(buf):
+        raise ValueError(f"packet chain ends at 0x{end:x}, the file at 0x{len(buf):x}")
+    return {"max_packet": max_packet, "version": version, "width": width, "height": height,
+            "duration": duration, "flags": flags, "tracks": tracks, "packets": packets}
+
+
+def xmv_build(x):
+    """The file xmv_parse(x) came from: each packet padded (zeros, after its video) to
+    end on a 4 KiB boundary, every size and count derived. ValueError on a part the
+    fields cannot hold (a frame not whole words, 256 frames, a stamp past 15 bits)."""
+    na = len(x["tracks"])
+    pos = 36 + 12 * na
+    bodies = []
+    for p in x["packets"]:
+        video = [] if p["extradata"] is None else [struct.pack("<I", p["extradata"])]
+        for stamp, f in p["frames"]:
+            if len(f) < 4 or len(f) % 4 or len(f) > 0x80000 or stamp >> 15:
+                raise ValueError(f"frame of {len(f)} B at stamp {stamp} does not fit its header")
+            video += [struct.pack("<I", stamp << 17 | (len(f) - 4) // 4), f]
+        video = b"".join(video)
+        audio = b"".join(p["audio"])
+        pad = -(pos + 12 + 4 * na + len(video) + len(audio)) % XMV_ALIGN
+        vsize = 4 * na + len(video) + pad
+        if len(p["frames"]) > 0xFF or vsize >> 23 or any(len(a) >> 23 for a in p["audio"]):
+            raise ValueError(f"packet of {len(p['frames'])} frames, {vsize} B video "
+                             f"does not fit its video word")
+        word = vsize | len(p["frames"]) << 23 | (p["extradata"] is not None) << 31
+        bodies.append(struct.pack(f"<II{na}I", word, p["time"], *map(len, p["audio"]))
+                      + video + bytes(pad) + audio)
+        pos += 4 + len(bodies[-1])
+    sizes = [4 + len(b) for b in bodies]
+    nxt = sizes[1:] + [0]
+    out = [struct.pack("<3I4s4I2H", nxt[0], 36 + 12 * na + sizes[0], x["max_packet"], b"xobX",
+                       x["version"], x["width"], x["height"], x["duration"], na, x["flags"])]
+    out += [struct.pack("<HHIHH", *t) for t in x["tracks"]]
+    for n, body in zip(nxt, bodies):
+        out += [struct.pack("<I", n), body]
+    return b"".join(out)
+
+
+def xadpcm_interleave(chans):
+    """Mono Xbox ADPCM streams -> one multichannel stream (F68): per block, every
+    channel's 4-byte header, then its 32 nibble bytes in 4-byte runs, channel by channel."""
+    out = bytearray()
+    for b0 in range(0, len(chans[0]), XADPCM_BLOCK):
+        for c in chans:
+            out += c[b0:b0 + 4]
+        for k in range(4, XADPCM_BLOCK, 4):
+            for c in chans:
+                out += c[b0 + k:b0 + k + 4]
+    return bytes(out)
+
+
+def xadpcm_deinterleave(buf, ch):
+    """xadpcm_interleave's inverse: the `ch` mono streams, each for xadpcm_decode."""
+    chans = [bytearray() for _ in range(ch)]
+    for b0 in range(0, len(buf) - XADPCM_BLOCK * ch + 1, XADPCM_BLOCK * ch):
+        for k in range(0, XADPCM_BLOCK, 4):
+            for c in range(ch):
+                chans[c] += buf[b0 + k * ch + 4 * c:b0 + k * ch + 4 * c + 4]
+    return [bytes(c) for c in chans]
+
+
+def xmv_audio_unit(track):
+    """(bytes, samples per channel) of one unit of a track: an Xbox ADPCM block of 36 B
+    per channel and 64 samples, or one PCM16 sample frame (F67)."""
+    codec, ch, _rate, _bits, _fl = track
+    return (XADPCM_BLOCK * ch, XADPCM_SAMPLES) if codec == XBOX_ADPCM else (2 * ch, 1)
+
+
+def xmv_mux(width, height, frames, extradata, max_packet, flags=0, tracks=(), audio=()):
+    """The xmv_parse-shaped movie of `frames` ([(stamp, payload)]; a stamp is the
+    previous frame's duration in ms, the first 0) and each track's whole `audio`, cut
+    as retail's muxer cuts (F68): a packet takes frames while it still fits max_packet
+    (the first counting the file header) and 255 frames; its time is its frames' span,
+    the last packet's short of the last frame; a track's units so far are
+    floor(time so far * rate / 1000 / samples per unit), the stream's tail dropped.
+    Duration: the sum of times, once per stream - retail's with audio is about twice
+    its video's, but by no exact rule (F67); the run decides whether the player cares."""
+    t = [0]
+    for stamp, _ in frames[1:]:
+        t.append(t[-1] + stamp)
+    t.append(t[-1])
+    units = [(xmv_audio_unit(tr), tr[2]) for tr in tracks]
+    at = lambda ms: [ms * rate // (1000 * per) * size for (size, per), rate in units]
+    na, pos, cuts, i = len(tracks), 36 + 12 * len(tracks), [], 0
+    while i < len(frames):
+        start, raw, j = (pos if cuts else 0), 12 + 4 * na + (0 if cuts else 4), i
+        while j < len(frames) and j - i < 255:
+            r = raw + 4 + len(frames[j][1])
+            a = sum(e - s for s, e in zip(at(t[i]), at(t[j + 1])))
+            if j > i and -(-(pos + r + a) // XMV_ALIGN) * XMV_ALIGN - start > max_packet:
+                break
+            raw, j = r, j + 1
+        a = sum(e - s for s, e in zip(at(t[i]), at(t[j])))
+        pos = -(-(pos + raw + a) // XMV_ALIGN) * XMV_ALIGN
+        cuts.append((i, j))
+        i = j
+    packets = [{"time": (t[j] - t[i]) % 0x8000, "extradata": None if k else extradata,
+                "frames": frames[i:j],
+                "audio": [s[a:b] for s, a, b in zip(audio, at(t[i]), at(t[j]))]}
+               for k, (i, j) in enumerate(cuts)]
+    return {"max_packet": max_packet, "version": 4, "width": width, "height": height,
+            "duration": sum(p["time"] for p in packets) * (1 + na), "flags": flags,
+            "tracks": list(tracks), "packets": packets}
+
+
+def xmv_time_rules(x):
+    """(time words that follow the rule, packets) - F67's rule for a packet's time.
+
+    Video only: the packet's frame stamps but its first, plus the next packet's first,
+    mod 2^15 (a stamp is the previous frame's duration, 15 bits wide). With audio: the
+    time schedules the audio instead - the track's blocks (Xbox ADPCM: 64 samples per
+    channel) or samples (PCM) so far are floor(sum of times * rate / 1000 / per-unit)."""
+    ps = x["packets"]
+    if not x["tracks"]:
+        return sum(p["time"] == (sum(s for s, _ in p["frames"][1:])
+                                 + (ps[i + 1]["frames"][0][0] if i + 1 < len(ps) else 0)) % 0x8000
+                   for i, p in enumerate(ps)), len(ps)
+    codec, ch, rate, _bits, _fl = x["tracks"][0]
+    unit, per = (36 * ch, 64) if codec == XBOX_ADPCM else (2 * ch, 1)
+    ms = units = ok = 0
+    for p in ps:
+        ms += p["time"]
+        units += len(p["audio"][0]) // unit
+        ok += len(p["audio"][0]) % unit == 0 and units == ms * rate // (1000 * per)
+    return ok, len(ps)
+
+
+def xmv_keyframe(frame):
+    """A WMV2 frame is intra when its first bit is 0. XMV stores the bit stream as
+    little-endian words (xmv.c), so that bit is the top of the word's last byte."""
+    return not frame[3] & 0x80
+
+
+def xmv_verb(recs, args):
+    """`xmv`: every retail XMV read, rebuilt and set against itself byte for byte - the
+    gate a writer must pass before it writes the mod's video - with F67's time rules and
+    the codecs each file carries. Read-only."""
+    plan, excluded = package_plan()
+    movies = sorted(rel for rel, (source, _) in plan.items()
+                    if source == "retail" and rel.lower().endswith(".xmv"))
+    codec_name = {XBOX_PCM: "PCM", XBOX_ADPCM: "XADPCM"}
+    bad, rules = 0, Counter()
+    print(f"{'file':34} {'bytes':>11} {'size':>8} {'audio':22} {'pk':>4} {'fr':>5} "
+          f"{'key-open':>8} {'dur ms':>7} {'sum t':>7} {'time':>7}  rebuild")
+    for rel in movies:
+        with open(plan[rel][1], "rb") as fh:
+            raw = fh.read()
+        try:
+            x = xmv_parse(raw)
+            same = xmv_build(x) == raw
+        except ValueError as ex:
+            print(f"{rel:34} REFUSED: {ex}")
+            bad += 1
+            continue
+        bad += not same
+        ps = x["packets"]
+        audio = ", ".join(f"{codec_name.get(c, c)} {ch}ch {r} Hz" for c, ch, r, _b, _f in x["tracks"]) or "-"
+        ok, n = xmv_time_rules(x)
+        rules[bool(x["tracks"])] += n - ok
+        key = sum(xmv_keyframe(p["frames"][0][1]) for p in ps if p["frames"])
+        print(f"{rel:34} {len(raw):>11,} {x['width']:>4}x{x['height']:<4}{audio:22} {len(ps):>4} "
+              f"{sum(len(p['frames']) for p in ps):>5} {key:>4}/{len(ps):<3} {x['duration']:>7} "
+              f"{sum(p['time'] for p in ps):>7} {ok:>3}/{n:<3}  {'exact' if same else 'DIFFERS'}")
+    print(f"\n{len(movies)} retail XMVs, {len(movies) - bad} rebuilt byte-exact; time words "
+          f"off F67's rule: {rules[False]} video-only, {rules[True]} with audio")
+    bink = [rel for rel, _ in excluded if rel.lower().endswith(".bik")]
+    print(f"the mod's video, excluded from the package until it is written as XMV: "
+          f"{len(bink)} .bik ({', '.join(sorted(bink))})")
+    return 1 if bad else 0
+
+
+# The writer (F68). FFmpeg is an external program here, never a library: it decodes the
+# Bink, encodes WMV2 (its encoder is the only open one) and checks the result; hport
+# muxes, and encodes the audio with F42's Xbox ADPCM, the codec of 6 of retail's 8
+# movies with sound. Python stays standard library.
+XMV_QUALITY = 3             # ffmpeg -q:v for WMV2: demo1 4.2 Mbps at 44.9 dB; q 2 ran 6.3,
+                            # past retail's fastest (F68) - the oracle holds every port under it
+XMV_GOP = 300               # retail's longest keyframe gap (F67)
+XMV_MAX_PACKET = 0x80000    # retail's commonest max packet, 14 of its 22 files
+# What FFmpeg 7.1.1 says reading retail's own XMVs (F68): every one of the 22 ends on the
+# first, past its last frame; 5 of the 8 with audio draw the second, from xmv.c's
+# carving of a packet's audio across its frames. A port may draw these and nothing else.
+XMV_FFMPEG_RETAIL = ("Error during demuxing: I/O error", "non monotonically increasing dts to muxer")
+
+
+def xmv_kbps(x):
+    """A movie's video rate in kbit/s over its time words, or None when they sum to 0."""
+    ms = sum(p["time"] for p in x["packets"])
+    return sum(len(f) for p in x["packets"] for _, f in p["frames"]) * 8 / ms if ms else None
+
+
+def xmv_tool(name):
+    """FFmpeg's `name` binary, or FileNotFoundError - the verb turns it into exit 2."""
+    path = shutil.which(name)
+    if not path:
+        raise FileNotFoundError(f"{name} not on PATH - the XMV writer runs FFmpeg as a program")
+    return path
+
+
+def avi_video(buf):
+    """(extradata, [frame]) of the first video stream of an AVI, as FFmpeg writes one
+    (RIFF, little-endian): strf's bytes past the BITMAPINFOHEADER, and each 00dc chunk."""
+    extra, frames = None, []
+    def walk(off, end):
+        nonlocal extra
+        while off + 8 <= end:
+            cid, n = buf[off:off + 4], struct.unpack_from("<I", buf, off + 4)[0]
+            if cid in (b"RIFF", b"LIST"):
+                walk(off + 12, off + 8 + n)
+            elif cid == b"strf" and extra is None:
+                extra = buf[off + 8 + 40:off + 8 + n]
+            elif cid in (b"00dc", b"00db"):
+                frames.append(buf[off + 8:off + 8 + n])
+            off += 8 + n + (n & 1)
+    walk(0, len(buf))
+    return extra, frames
+
+
+def wmv2_xmv_word(extra):
+    """WMV2's 4-byte extradata -> XMV's extradata word, the inverse of xmv.c's
+    xmv_read_extradata: bits 15..10 (mspel, loop filter, abt, j-type, top-left mv,
+    per-MB RL) become 0..5, the 3-bit slice count at 9..7 becomes 8..6."""
+    d = struct.unpack(">I", extra[:4])[0]
+    return sum(((d >> (15 - i)) & 1) << i for i in range(6)) | ((d >> 7) & 7) << 6
+
+
+def le_words(frame):
+    """A WMV2 frame as XMV stores it: zero-padded to whole words, each little-endian."""
+    frame += bytes(-len(frame) % 4)
+    n = len(frame) // 4
+    return struct.pack(f"<{n}I", *struct.unpack(f">{n}I", frame))
+
+
+def movie_to_xmv(src):
+    """(the xmv_parse-shaped movie of `src`, facts) - FFmpeg's WMV2 at `src`'s own size and
+    frame rate, its audio as stereo Xbox ADPCM at its own rate. A track that would carry
+    no units (a 1-frame stub: F67's time rule gives it 0 ms) is left out, as retail's
+    RWLogo carries none."""
+    from fractions import Fraction
+    import tempfile
+    ffmpeg, ffprobe = xmv_tool("ffmpeg"), xmv_tool("ffprobe")
+    streams = json.loads(subprocess.run([ffprobe, "-v", "error", "-show_streams", "-of", "json", src],
+                                        capture_output=True, check=True).stdout)["streams"]
+    v = next(s for s in streams if s["codec_type"] == "video")
+    a = next((s for s in streams if s["codec_type"] == "audio"), None)
+    fps = Fraction(v["r_frame_rate"])
+    with tempfile.TemporaryDirectory() as tmp:
+        avi = os.path.join(tmp, "v.avi")
+        subprocess.run([ffmpeg, "-v", "error", "-y", "-i", src, "-an", "-fps_mode", "passthrough",
+                        "-c:v", "wmv2", "-q:v", str(XMV_QUALITY), "-g", str(XMV_GOP), "-f", "avi", avi],
+                       check=True)
+        with open(avi, "rb") as fh:
+            extra, payloads = avi_video(fh.read())
+    if not payloads or not all(payloads) or not extra:
+        raise ValueError(f"{src}: FFmpeg's AVI has {len(payloads)} frames, "
+                         f"{sum(not p for p in payloads)} empty, extradata {extra!r}")
+    t = [round(i * 1000 / fps) for i in range(len(payloads))]
+    frames = [(t[i] - t[i - 1] if i else 0, le_words(p)) for i, p in enumerate(payloads)]
+    tracks, audio, facts = (), (), {"fps": str(fps), "frames": len(frames),
+                                    "src_audio": a and f"{a['codec_name']} {a['channels']}ch {a['sample_rate']} Hz"}
+    rate, ch = (int(a["sample_rate"]), 2) if a else (0, 0)
+    blocks = t[-1] * rate // (1000 * XADPCM_SAMPLES)
+    if blocks:
+        pcm = array.array("h", subprocess.run([ffmpeg, "-v", "error", "-i", src, "-vn", "-ac", "2",
+                                               "-f", "s16le", "-"], capture_output=True, check=True).stdout)
+        need = blocks * XADPCM_SAMPLES
+        chans = [list(pcm[c::2][:need]) for c in range(2)]
+        facts["audio_samples"], facts["audio_used"] = len(pcm) // 2, need
+        chans = [c + [0] * (need - len(c)) for c in chans]
+        tracks = ((XBOX_ADPCM, ch, rate, 4, 0),)
+        audio = (xadpcm_interleave([xadpcm_encode(c) for c in chans]),)
+    x = xmv_mux(int(v["width"]), int(v["height"]), frames, wmv2_xmv_word(extra), XMV_MAX_PACKET,
+                0, tracks, audio)
+    return x, facts
+
+
+def xmv_rel(bik_rel, plan):
+    """Where the XMV port of `bik_rel` goes: retail's own spelling when retail ships that
+    movie (FATX is case-insensitive, and package_plan refuses a second spelling), else
+    the mod's name - `fmv/tak.xmv`, which the xbe names `FMV\\Tak`."""
+    want = bik_rel[:-4].lower() + ".xmv"
+    return next((rel for rel in plan if rel.lower() == want), bik_rel[:-4] + ".xmv")
+
+
+def xmv_transcode_verb(recs, args):
+    """`xmv --emit DIR [--oracle]`: every mod .bik written as DIR/<xmv_rel>; then (with
+    --oracle, reading DIR) each checked by FFmpeg - it must demux every frame and decode
+    with no error - and set against its Bink source (video PSNR, audio SNR through both
+    FFmpeg's decoder and ours), and rebuilt byte-exact by xmv_build."""
+    if not args.emit:
+        print("xmv --oracle reads what --emit wrote: pass --emit DIR", file=sys.stderr)
+        return 2
+    try:
+        ffmpeg, ffprobe = xmv_tool("ffmpeg"), xmv_tool("ffprobe")
+    except FileNotFoundError as ex:
+        print(f"xmv: {ex}", file=sys.stderr)
+        return 2
+    plan, excluded = package_plan()
+    bink = sorted(rel for rel, _ in excluded if rel.lower().endswith(".bik"))
+    retail_kbps = 0
+    for rel, (source, path) in plan.items():
+        if source == "retail" and rel.lower().endswith(".xmv"):
+            with open(path, "rb") as fh:
+                retail_kbps = max(retail_kbps, xmv_kbps(xmv_parse(fh.read())) or 0)
+    src_of = {rel: os.path.join(MOD_ROOT, *rel.split("/")) for rel in bink}
+    bad = 0
+    for rel in bink:
+        out = os.path.join(args.emit, *xmv_rel(rel, plan).split("/"))
+        t0 = time.time()
+        try:
+            x, facts = movie_to_xmv(src_of[rel])
+        except (ValueError, subprocess.CalledProcessError) as ex:
+            print(f"{rel:18} REFUSED: {ex}")
+            bad += 1
+            continue
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        with open(out, "wb") as fh:
+            fh.write(xmv_build(x))
+        print(f"{rel:18} -> {xmv_rel(rel, plan):16} {os.path.getsize(out):>11,} B  "
+              f"{x['width']}x{x['height']} {facts['frames']} frames @ {facts['fps']}, "
+              f"{len(x['packets'])} packets, audio {facts['src_audio'] or '-'}"
+              f"{'' if x['tracks'] else ' (none written)'}  {time.time() - t0:.0f} s")
+    if not args.oracle:
+        return 1 if bad else 0
+
+    print(f"\n{'xmv':16} {'demux':>9} {'ffmpeg':6} {'PSNR':>6} {'kbps':>6} "
+          f"{'SNR ffm':>7} {'SNR ours':>8} rebuild")
+    for rel in bink:
+        name = xmv_rel(rel, plan)
+        out = os.path.join(args.emit, *name.split("/"))
+        with open(out, "rb") as fh:
+            raw = fh.read()
+        x = xmv_parse(raw)
+        exact = xmv_build(x) == raw
+        frames = [f for p in x["packets"] for f in p["frames"]]
+        demux = subprocess.run([ffprobe, "-v", "error", "-select_streams", "v", "-count_packets",
+                                "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", out],
+                               capture_output=True, text=True).stdout.strip()
+        errs = "\n".join(l for l in subprocess.run([ffmpeg, "-v", "error", "-i", out, "-f", "null", "-"],
+                                                    capture_output=True, text=True).stderr.splitlines()
+                         if not any(m in l for m in XMV_FFMPEG_RETAIL))
+        psnr = subprocess.run([ffmpeg, "-hide_banner", "-i", out, "-i", src_of[rel], "-lavfi",
+                               "[0:v]setpts=N/TB[a];[1:v]setpts=N/TB[b];[a][b]psnr", "-f", "null", "-"],
+                              capture_output=True, text=True).stderr
+        avg = next((l.split("average:")[1].split()[0] for l in psnr.splitlines() if "average:" in l), "?")
+        kbps = xmv_kbps(x)
+        snr_f = snr_o = "-"
+        if x["tracks"]:
+            a = b"".join(p["audio"][0] for p in x["packets"])
+            ours = [xadpcm_decode(c) for c in xadpcm_deinterleave(a, 2)]
+            ref = array.array("h", subprocess.run([ffmpeg, "-v", "error", "-i", src_of[rel], "-vn", "-ac", "2",
+                                                   "-f", "s16le", "-"], capture_output=True).stdout)
+            ffm = array.array("h", subprocess.run([ffmpeg, "-v", "error", "-i", out, "-vn",
+                                                   "-f", "s16le", "-"], capture_output=True).stdout)
+            n = len(ours[0])
+            refs = [list(ref[c::2][:n]) for c in range(2)]
+            # FFmpeg plays 65 samples a block, the Xbox 64 (F42): keep its first 64.
+            ffms = [[s for i, s in enumerate(ffm[c::2]) if i % 65 < 64][:n] for c in range(2)]
+            snr_o = f"{snr_db(ours[0] + ours[1], refs[0] + refs[1]):.1f}"
+            snr_f = f"{snr_db(ffms[0] + ffms[1], refs[0] + refs[1]):.1f}"
+        ok = exact and demux == str(len(frames)) and not errs and (kbps or 0) <= retail_kbps
+        bad += not ok
+        rate = f"{kbps:.0f}" if kbps else "-"
+        print(f"{name:16} {demux:>4}/{len(frames):<4} {'clean' if not errs else 'ERROR':6} {avg:>6} "
+              f"{rate:>6} {snr_f:>7} {snr_o:>8} {'exact' if exact else 'DIFFERS'}"
+              + (f"\n    {errs[:300]}" if errs else ""))
+    print(f"\n{len(bink)} movies, {len(bink) - bad} pass: FFmpeg demuxes every frame and decodes "
+          f"with no message it does not give retail's; rebuilt byte-exact; video "
+          f"at most retail's fastest, {retail_kbps:.0f} kbps")
+    return 1 if bad else 0
+
+
 # ------------------------------------------------------------------ selftest
 
 
@@ -6253,6 +6683,66 @@ def selftest():
     print(f"  [{'ok' if ok else 'FAIL'}] package plan: {len(plan)} files "
           f"({dict(Counter(s for s, _ in plan.values()))}), {len(excluded)} excluded")
     bad += 0 if ok else 1
+    # Item 4b: with --xmv DIR, each .bik's XMV port ships in its place, under retail's
+    # spelling when retail has the movie; one port missing refuses the whole plan.
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        bink = [rel for rel, _ in excluded if rel.endswith(".bik")]
+        for rel in bink:
+            dst = os.path.join(tmp, *xmv_rel(rel, plan).split("/"))
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            open(dst, "wb").close()
+        xplan, xexcl = package_plan(tmp)
+        xwhy = dict(xexcl)
+        ok = (xplan["fmv/thqlogo.xmv"][0] == xplan["fmv/tak.xmv"][0] == "xmv"
+              and xplan["fmv/Intro.xmv"][0] == "retail" and "fmv/THQLogo.xmv" not in xplan
+              and sum(s == "xmv" for s, _ in xplan.values()) == len(bink) == 10
+              and len(xplan) == len(plan) + 3 and "XMV port" in xwhy["fmv/THQLogo.bik"])
+        os.remove(os.path.join(tmp, "fmv", "tak.xmv"))
+        try:
+            package_plan(tmp)
+            ok = False
+        except ValueError:
+            pass
+    print(f"  [{'ok' if ok else 'FAIL'}] package plan --xmv: {len(bink)} ports replace retail's "
+          f"or join it ({len(xplan)} files); one missing refuses")
+    bad += 0 if ok else 1
+
+    # Phase 3 item 4b: the XMV container, read and rebuilt from its parts alone - every
+    # size, count, flag and pad derived, nothing copied. RWLogo is video-only, NickLogo
+    # carries Xbox ADPCM: both byte-exact, or the writer is not retail's container.
+    for rel in ("fmv/RWLogo.xmv", "fmv/NickLogo.xmv"):
+        with open(os.path.join(GAME_ROOT, *rel.split("/")), "rb") as fh:
+            raw = fh.read()
+        x = xmv_parse(raw)
+        ok = xmv_build(x) == raw
+        print(f"  [{'ok' if ok else 'FAIL'}] XMV rebuild {rel}: {len(x['packets'])} packets, "
+              f"{sum(len(p['frames']) for p in x['packets'])} frames, "
+              f"{len(x['tracks'])} audio track(s), byte-exact")
+        bad += 0 if ok else 1
+    # The writer's muxer, given only a video-only retail file's frames, must cut its
+    # packets, time words and duration as retail's muxer did (F68).
+    for rel in ("fmv/RWLogo.xmv", "ThumbMovies/ThumbMovieB2.xmv"):
+        with open(os.path.join(GAME_ROOT, *rel.split("/")), "rb") as fh:
+            raw = fh.read()
+        x = xmv_parse(raw)
+        y = xmv_mux(x["width"], x["height"], [f for p in x["packets"] for f in p["frames"]],
+                    x["packets"][0]["extradata"], x["max_packet"], x["flags"])
+        ok = xmv_build(y) == raw
+        print(f"  [{'ok' if ok else 'FAIL'}] XMV mux {rel} from its frames alone: "
+              f"{[len(p['frames']) for p in y['packets']]} frames per packet, byte-exact")
+        bad += 0 if ok else 1
+
+    # A stereo XMV track is two Xbox ADPCM channels interleaved per block (F68): both
+    # 4-byte headers, then 4-byte runs alternating - FFmpeg's reading, sample-exact.
+    with open(os.path.join(GAME_ROOT, "fmv", "NickLogo.xmv"), "rb") as fh:
+        a = b"".join(p["audio"][0] for p in xmv_parse(fh.read())["packets"])
+    left, right = xadpcm_deinterleave(a, 2)
+    ok = (xadpcm_interleave([left, right]) == a and left[:4] == a[:4] and right[:4] == a[4:8]
+          and left[4:8] == a[8:12] and right[4:8] == a[12:16] and len(left) == len(a) // 2)
+    print(f"  [{'ok' if ok else 'FAIL'}] XMV stereo ADPCM: NickLogo's {len(a) // 72} blocks "
+          f"de-interleave and interleave back byte-exact")
+    bad += 0 if ok else 1
 
     print("\nSELFTEST " + ("OK" if not bad else f"FAILED ({bad})"))
     return 1 if bad else 0
@@ -6469,8 +6959,8 @@ NOT_PACKAGED = (
      "PAL-only menus: the USA xbe builds archive paths from a scene id and never names "
      "mn-pal (the user's decision, 2026-09-24)"),
     (lambda rel: rel.lower().endswith(".bik"),
-     "GameCube Bink video: the Xbox plays .xmv, and no tool writes one yet - retail's .xmv "
-     "stays until the XMV writer ports the mod's (the user's decision, 2026-09-24)"),
+     "GameCube Bink video: the Xbox plays .xmv - `package --xmv DIR` ships the port `xmv "
+     "--emit DIR` wrote in its place; without it retail's .xmv stays (F68)"),
 )
 
 # FATX, the Xbox HDD's file system: a name is at most 42 characters from this set.
@@ -6478,14 +6968,16 @@ FATX_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789
                  "!#$%&'()-.@[]^_`{}~ ")
 
 
-def package_plan():
+def package_plan(xmv_dir=None):
     """({rel: (source, path)}, [(rel, reason)]) - what `package` would copy, read-only.
 
     source is `retail` (GAME_ROOT), `mod` (MOD_ROOT, copied as is: sb.ini is retail's
-    plus the mod's one Menu12 line) or `converted` (OUTDIR - every archive the mod
-    ships). Nothing is dropped silently: every file of either tree is in the plan or
-    in the excluded list with its reason. Raises ValueError on a name the Xbox cannot
-    hold - FATX is case-insensitive and 42 characters long."""
+    plus the mod's one Menu12 line), `converted` (OUTDIR - every archive the mod
+    ships) or, given xmv_dir, `xmv` (xmv_dir/<xmv_rel> - each .bik's port, replacing
+    retail's movie or joining it). Nothing is dropped silently: every file of either
+    tree is in the plan or in the excluded list with its reason. Raises ValueError on
+    a name the Xbox cannot hold - FATX is case-insensitive and 42 characters long -
+    and on an xmv_dir that lacks a port: a package has all of the mod's video or none."""
     def walk(root, skip=()):
         for dp, dn, fs in os.walk(root):
             dn[:] = [d for d in dn if not (dp == root and d in skip)]
@@ -6512,6 +7004,16 @@ def package_plan():
                              f"is case-insensitive")
         plan[rel] = (("converted", os.path.join(OUTDIR, rel)) if rel.lower().endswith(ARCHIVE_EXT)
                      else ("mod", p))
+    if xmv_dir:
+        for k, (rel, why) in enumerate(excluded):
+            if rel.lower().endswith(".bik"):
+                port = xmv_rel(rel, plan)
+                path = os.path.join(xmv_dir, *port.split("/"))
+                if not os.path.isfile(path):
+                    raise ValueError(f"{rel}: no XMV port at {path} - run xmv --emit {xmv_dir}")
+                plan[port] = ("xmv", path)
+                excluded[k] = (rel, "GameCube Bink video: ships as its XMV port, fmv/<name>.xmv "
+                                    "under retail's spelling (xmv --emit, F68)")
     for rel in plan:
         for part in rel.split("/"):
             if len(part) > 42 or not set(part) <= FATX_CHARS:
@@ -6520,15 +7022,22 @@ def package_plan():
     return plan, sorted(excluded)
 
 
-def package(recs):
-    """`package`: write the merged tree to PACKAGE_DIR, and manifest.json beside it.
+def package(recs, xmv_dir=None):
+    """`package [--xmv DIR]`: write the merged tree to PACKAGE_DIR, and manifest.json beside it.
 
     Refuses unless `verify` passes - a package is the sweep's artifact, and verify is
     what says the sweep is whole - and unless the converted archives are exactly the
-    ledger's valid mod archives the plan keeps. Rebuilt from scratch each run; a
-    PACKAGE_DIR without our manifest.json is not ours to delete, so it refuses."""
+    ledger's valid mod archives the plan keeps; with --xmv, unless every port is there
+    and rebuilds byte-exact (`xmv --oracle` is the full check). Rebuilt from scratch each
+    run; a PACKAGE_DIR without our manifest.json is not ours to delete, so it refuses."""
     try:
-        plan, excluded = package_plan()
+        plan, excluded = package_plan(xmv_dir)
+        for rel, (source, path) in plan.items():
+            if source == "xmv":
+                with open(path, "rb") as fh:
+                    raw = fh.read()
+                if xmv_build(xmv_parse(raw)) != raw:
+                    raise ValueError(f"{path}: does not rebuild byte-exact - re-run xmv --emit")
     except ValueError as ex:
         print(f"package: {ex}", file=sys.stderr)
         return 2
@@ -6617,7 +7126,7 @@ def main():
     ap.add_argument("verb", nargs="?", default="report",
                     choices=["scan", "convert", "report", "residual", "verify",
                              "compare", "classify", "rwtx", "sound", "jsp", "geom", "csn",
-                             "package"])
+                             "package", "xmv"])
     ap.add_argument("--selftest", action="store_true", help="validate the parser (Phase 0)")
     ap.add_argument("--force", action="store_true", help="redo even when unchanged")
     ap.add_argument("--archive", action="append", default=[], metavar="REL",
@@ -6632,14 +7141,16 @@ def main():
                          "to PATH (nothing is written without it)")
     ap.add_argument("--emit", metavar="DIR",
                     help="rwtx | sound | geom | csn: write the transcoded payloads and an "
-                         "index.tsv to DIR for the driver's --rwtx / --sound / --geom / --csn "
+                         "index.tsv to DIR for the driver's --rwtx / --sound / --geom / --csn; "
+                         "xmv: write the mod's video as XMV to DIR for package --xmv "
                          "(nothing is written without it)")
     ap.add_argument("--converted", action="store_true",
                     help="compare: set every asset IP converted in out/ against its "
                          "retail twin (Phase 1/2's semantic check; read-only)")
     ap.add_argument("--oracle", action="store_true",
                     help="rwtx | sound | geom | csn: decode every transcode and its retail "
-                         "twin and report the error per target (read-only, slow)")
+                         "twin and report the error per target (read-only, slow); xmv: FFmpeg "
+                         "reads every port, set against its Bink source")
     ap.add_argument("--rwtx", metavar="DIR",
                     help="convert: substitute the transcoded payloads emitted to "
                          "DIR (python hport.py rwtx --emit DIR). Its index.tsv is "
@@ -6650,6 +7161,9 @@ def main():
     ap.add_argument("--geom", metavar="DIR",
                     help="convert: substitute the re-encoded geometry emitted to DIR "
                          "(python hport.py geom --emit DIR); resume-keyed like --rwtx")
+    ap.add_argument("--xmv", metavar="DIR",
+                    help="package: ship the mod's video as the XMV ports emitted to DIR "
+                         "(python hport.py xmv --emit DIR) instead of retail's")
     ap.add_argument("--csn", metavar="DIR",
                     help="convert: substitute the converted cutscenes emitted to DIR "
                          "(python hport.py csn --emit DIR); resume-keyed like --rwtx")
@@ -6683,7 +7197,8 @@ def main():
         "csn": lambda: csn_verb(recs, args),
         "report": lambda: view_report(recs) or 0,
         "residual": lambda: view_residual(recs) or 0,
-        "package": lambda: package(recs),
+        "package": lambda: package(recs, args.xmv),
+        "xmv": lambda: (xmv_transcode_verb if args.emit or args.oracle else xmv_verb)(recs, args),
     }
     return verbs[args.verb]()
 

@@ -231,7 +231,10 @@ GameCube disc — **275 files, 2.504 GiB** (244 converted archives, 30 retail fi
 `default.xbe`, `plat.HIP` and the videos, and the mod's `sb.ini`, retail's plus one menu line).
 `manifest.json` records every file's source and SHA-1, and the 20 left out with their reasons:
 the mod's Bink video, the PAL-only menus the USA build never loads, four empty files and a stray
-note. The mod's videos are next — no tool writes the Xbox's XMV, so the port will write its own.
+note. No tool wrote the Xbox's XMV, so the port writes its own: `hport xmv` reads and rebuilds
+all 22 of retail's byte for byte, `xmv --emit` writes the mod's ten (FFmpeg encodes the WMV2
+video, hport muxes it and encodes the audio), and `package --xmv` ships them — 278 files,
+2.442 GiB (`FORMAT.md` F67–F68). Everything feasible is converted; the emulator run is next.
 
 ## Layout
 
@@ -242,7 +245,7 @@ Four artifacts, in layers. Each layer has exactly one job.
 | `FORMAT.md` | L0 | Byte-level truth about the `HIP`/`HOP` format. Every fact carries how it was measured. |
 | `ledger.jsonl` | L1/L2 | The only durable state store — 373 records, one JSON object per line. Nothing else holds state. |
 | `PLAN.md` | spec | The executable plan: context, measured facts, phases 0–5, risks. |
-| `hport.py` | driver | The tool. `scan`, `report`, `residual`, `--selftest` (Phase 0), `convert` (Phase 1), `verify`, `rwtx` (Phase 3.1), `sound` (Phase 3.2), `geom` (Phase 3 items 1 and 3), `csn` (item 2) and `package` (Phase 5) — each with `--emit` to write and `--oracle` to check, `sound`, `geom` and `csn` read-only measurements without them — and the read-only Phase 3 verbs `compare`, `classify` and `jsp`. |
+| `hport.py` | driver | The tool. `scan`, `report`, `residual`, `--selftest` (Phase 0), `convert` (Phase 1), `verify`, `rwtx` (Phase 3.1), `sound` (Phase 3.2), `geom` (Phase 3 items 1 and 3), `csn` (item 2), `package` (Phase 5) and `xmv` (item 4b: read-only, or `--emit` / `--oracle`, which run FFmpeg as a program) — each with `--emit` to write and `--oracle` to check, `sound`, `geom` and `csn` read-only measurements without them — and the read-only Phase 3 verbs `compare`, `classify` and `jsp`. |
 
 `package` writes the merged tree (Phase 5): retail Xbox with the mod laid over it. `verify` was
 Phase 4's verb and is implemented early, because the Phase 2 sweep is unverifiable without
@@ -355,9 +358,11 @@ them up separately — git is not a substitute for a backup here.
 - **Size.** The package is 2.504 GiB against retail's 1.727 — the sound as PCM (cutscenes
   included) is most of the difference. The HDD has room for it (the user, 2026-09-24); whether
   the game runs well at that size is for the run.
-- **Video is retail's.** The mod's own videos (shorter logos, its demo, a Tak promo, stubs that
-  disable five intros) are GameCube Bink, and nothing writes the Xbox's XMV but Microsoft's
-  XDK tool. The package keeps retail's `.xmv` until our own XMV writer exists (`PLAN.md` P7).
+- **The video has never played on an Xbox.** The mod's own videos (shorter logos, its demo, a
+  Tak promo, stubs that disable five intros) are written as XMV by our own muxer and checked by
+  FFmpeg, not by the console's player: its WMV2 flags word (`0x6D`) is one no retail file uses,
+  the stubs are one frame long, and `demo1`'s audio is 32 kHz (`FORMAT.md` F68). `package`
+  without `--xmv` keeps retail's video as the fallback.
 - **Native geometry is re-encoded but has never been drawn** (`FORMAT.md` §5j). Checked value
   for value, header and winding against source and retail, but three choices only the run can
   confirm: texture flag `0x10000` kept as the mod set it on every native texture (retail's twins
