@@ -11,14 +11,16 @@
 #   BFBB_REFASM   net48 reference asms  (default below)
 #
 # The vendor tree is third-party GPL-3.0 code and stays outside this repository.
-# What the repository keeps is patches/industrialpark-headless.patch and the pin:
+# What the repository keeps is patches/*.patch (industrialpark-headless.patch,
+# industrialpark-xbox-fields.patch) and the pin:
 #
 #   repo       https://github.com/igorseabra4/IndustrialPark
 #   commit     ac789ea84f6f403f22bb379e809d7292bd60ac65   (tag v2026.03.06)
 #   submodules HipHopTool     640bdb9ffbcc880631bbfe7cb200a6a0525138c4
 #              RenderWareFile 7df8dee1a27ede0cf9164245214d7c9c3afbf99a
 #
-# A checkout other than this one is not known to compile or to convert correctly.
+# A checkout other than this one is not known to compile or to convert correctly,
+# so the build refuses one (below).
 set -euo pipefail
 
 # Windows-style path (pwd -W): csc is a Windows program and would read /e/... as E:\e\...
@@ -36,9 +38,20 @@ die() { echo "build: $*" >&2; exit 1; }
 [ -d "$VENDOR" ] || die "vendor checkout not found: $VENDOR (set BFBB_VENDOR)"
 [ -d "$VENDOR/packages" ] || die "packages not restored - run: nuget restore $VENDOR/IndustrialPark.sln"
 
+# The pin, enforced: HEAD and both submodules.
+pin() {
+    local got
+    got="$(git -C "$1" rev-parse HEAD 2>/dev/null)" || die "not a git checkout: $1"
+    [ "$got" = "$2" ] || die "$1 is at $got, not the pin $2"
+}
+pin "$VENDOR" ac789ea84f6f403f22bb379e809d7292bd60ac65
+pin "$VENDOR/HipHopTool" 640bdb9ffbcc880631bbfe7cb200a6a0525138c4
+pin "$VENDOR/RenderWareFile" 7df8dee1a27ede0cf9164245214d7c9c3afbf99a
+
 # --- patches ------------------------------------------------------------------
 # Applied to the vendor tree, which is expected to be dirty afterwards, in name order:
-#   industrialpark-headless.patch     - no dialogs, no MainForm (Phase 1)
+#   industrialpark-headless.patch     - no dialogs (MessageBox, ChooseGame, ChoosePlatform),
+#                                       no MainForm (Phase 1)
 #   industrialpark-xbox-fields.patch  - fields IP wrote in the wrong byte order for Xbox,
 #                                       each measured against the retail twin (FORMAT.md F35-F36)
 for PATCH in "$REPO"/patches/*.patch; do
@@ -49,12 +62,16 @@ for PATCH in "$REPO"/patches/*.patch; do
         git -C "$VENDOR" apply "$PATCH"
         echo "patch: $name applied"
     else
+        # An edited patch that is already applied lands here too: regenerate it from
+        # the vendor tree (git -C $VENDOR diff -- <its files>) instead of editing it.
         die "cannot apply $PATCH - vendor tree modified? (git -C $VENDOR status)"
     fi
 done
 
 mkdir -p "$OUT" "$OBJ"
 
+# TRACE only, never DEBUG: the vendor's #if DEBUG blocks write build-test dumps and
+# an order log into the working directory of every conversion.
 COMMON=(-nologo -noconfig -nostdlib+ -platform:anycpu -filealign:512
         -langversion:7.3 -define:TRACE -optimize+ -warn:4
         -lib:"$REFASM" -lib:"$REFASM/Facades")

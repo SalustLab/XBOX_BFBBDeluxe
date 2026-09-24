@@ -15,10 +15,10 @@ against an independent reading of the Industrial Park sources.
 **Phase 1 complete — the gate passes; reviewed against retail on 2026-09-23.** The driver
 (`driver/`, built by `build.sh`) retargets GameCube archives to Xbox: the container header, plus
 the new endianness for the types Industrial Park has classes for. Checked against the retail
-twin (`hport compare --converted`), 80.3% of the 84,416 converted assets that have one come out
-byte-identical, and the rest is overwhelmingly the mod's own content. The review found and
-fixed five fields IP wrote in the wrong byte order (SFX, ATBL, ENV, TIMR, SURF — 2,350 assets,
-`FORMAT.md` F35–F36), and the gate now asserts each against its twin. `gate_phase1.py` asserts per archive that the
+twin (`hport compare --converted`), 67,827 of the 84,464 converted assets that have one (80.3%)
+come out byte-identical, and the rest is overwhelmingly the mod's own content. The review found
+and fixed five fields IP wrote in the wrong byte order (SFX 2,008, ATBL 153, ENV 120, TIMR 68,
+SURF 3 assets; `FORMAT.md` F35–F36), and the gate now asserts each against its twin. `gate_phase1.py` asserts per archive that the
 output's asset count equals the input's, that `PLAT` reads `XB`/`Xbox`, that `PFLG` is
 `0x022A002E`, and that `PCNT` equals the parse. Over all 248 mod archives it reconciles
 the two independent readings of the residue — occurrences counted once per archive, so a
@@ -32,7 +32,7 @@ pair repeated inside one archive counts once:
 | **driver total** | **7,348** | **33,660** |
 
 That is the **pre-3.1 inventory** — the size of the problem, before any of it was converted.
-Phase 3.1 below removes 12,911 of those occurrences from the driver's count (33,660 → 20,749),
+Phase 3.1 below removes the 12,911 texture pairs from the driver's count (33,660 → 20,749),
 and Phase 3.2 shows 11,012 of the rest need nothing at all.
 
 The parser's number is the irreducible core, and it holds: nothing it reports is missing
@@ -54,17 +54,20 @@ now declares every such asset (`FORMAT.md` F38). The figure was 183 until the re
 stopped leaving every Dyna constructor null.
 
 **Phase 2 complete — the sweep has run.** All 248 archives converted, zero failed: 1.309 GiB
-of GameCube input became 1.316 GiB of output (**1.006×**, +7.8 MiB — the earlier "~1.55 GiB,
+of GameCube input became 1.316 GiB of output before the texture transcode and 1.311 GiB after
+it (**1.006×**, +7.8 MiB at Phase 2 — the earlier "~1.55 GiB,
 alignment `0x20`→`0x800`" estimate was wrong: `ADBG.alignment` is `0` for most types on both
 platforms and `0x20`→`0x800` only for the sound family, `FORMAT.md` F16, while the `0x800` is
 also the file-level grid, F14). `hport verify`
-re-parses every output and confirms each indexes exactly the assets its source did, that
-every length sits on the `0x800` grid, and that no output carries a `HIPB` chunk.
+re-parses every output and confirms each indexes exactly the assets its source did (by
+assetID, type and name), that every length sits on the `0x800` grid, that no output carries a
+`HIPB` chunk, and that no texture is left GameCube-shaped or shares another's payload.
 
 Verification here is **structural, plus a pixel oracle for textures**: `hport verify` checks
 counts and grids, and `hport rwtx --oracle` decodes every transcoded texture against its
-retail twin. Nothing has been played on an emulator or a console yet — that is Phase 4, now
-the next step (`PLAN.md`).
+retail twin. Nothing has been played on an emulator or a console yet, deliberately: that is
+Phase 4, and it comes **last**, once everything feasible — sound first — has been converted
+(`PLAN.md`, Phase 3 "Remaining work").
 
 **Phase 3 runs as measurement, and the handoff's premises did not survive the bytes** — which
 is the finding, not a setback. Each correction below is recorded rather than implemented
@@ -83,16 +86,21 @@ what it actually is. Three premises fell:
 | measured | |
 |---|---|
 | RWTX 12,932 occ | 12,899 GameCube · 21 empty · 12 other |
-| RWTX by raster | **depth 4 / type 14 = 10,134 (78.5%)** · depth 8 / type 9 = 2,336 (18.1%) |
+| RWTX by raster | **depth 4 / type 14 = 10,134 (78.4%)** · depth 8 / type 9 = 2,336 (18.1%) |
 | RWTX shapes | only 20 distinct resolutions; 128×128 and 64×64 cover 11,099 |
 
 **3.1 — the RWTX transcode. Done, reopened, redone (2026-09-23).** `hport rwtx --emit` writes
 a replacement payload per texture; `hport convert --all --rwtx` substitutes them through the
-driver's `TryCreateAsset` seam. **12,911 of 12,911 occurrences, 0 refused**, in retail's own
-vocabulary: CMPR → DXT1 losslessly at 4bpp, PAL8 → swizzled PAL8 with a B,G,R,A palette, 16/32bpp
-→ swizzled 32bpp — 148.5 → 142.9 MiB. Output decoded equals source decoded on all 12,911, and
-against the retail twin the median error is 2–4 per family (`FORMAT.md` F22–F23, F33–F34).
-Driver residue 33,660 → 20,749.
+driver's `TryCreateAsset` seam, keyed by assetID. **12,912 of 12,912 textures, 0 refused**, in
+retail's own vocabulary: CMPR → DXT1 losslessly at 4bpp, PAL8 → swizzled PAL8 with a B,G,R,A
+palette, 16/32bpp → swizzled 32bpp — 148.5 → 142.9 MiB. Output decoded equals source decoded on
+all 12,912, on every level, and against the retail twin the median error is 2–4 for DXT1, PAL8
+and 16bpp; 32bpp's 20.7 (39 twins) is the mod's own recolouring, not the decoder (`FORMAT.md`
+F22–F23, F33–F34). Driver residue 33,660 → 20,749.
+
+The substitution was keyed by name until 2026-09-23, when an audit found `hb/hb10.HOP` shipping
+two different textures under one name, both of which had left as the first one's transcode
+(12,911 then; 12,912 now). `hport verify` now fails any archive where that happens.
 
 The first version of 3.1 was wrong in every texture family — CMPR tiling and bit order, no
 swizzle, R/B-swapped palettes, two GameCube colour models misread — and passed every check the
@@ -142,8 +150,8 @@ with `classify`'s `TOTAL` unchanged at 33,614.
   bytes is attributed to a field (14,740 + 7,844 in the `Sound` ids, 522 in the three header
   counts). Recorded, not repaired — the fix is decided after the field mapping.
 
-`FORMAT.md` F28–F32 carry the measurements and the commands that produce them; `NEXT_PHASE.md`
-§3.6 records the refutations. What remains open is the sound transcode (a codec project) and the
+`FORMAT.md` F28–F32 carry the measurements, the commands that produce them, and the
+refutations. What remains open is the sound transcode (a codec project) and the
 SNDI repair. Full spec in `PLAN.md`.
 
 ## Layout
@@ -165,7 +173,7 @@ makes about itself.
 ## Usage
 
 ```bash
-python hport.py --selftest    # validate the parser against PCNT on 5 known archives
+python hport.py --selftest    # parser vs PCNT, classifiers, RWTX encoder + pixel oracles, guards
 python hport.py scan          # walk both trees, update ledger.jsonl (incremental)
 python hport.py report        # coverage: per tree, PLAT, asset overlap, residue grouped by type
 python hport.py residual      # list the non-convertible assets, one per line
@@ -203,7 +211,7 @@ substitute, so driving `csc` by hand is the only route — see `PLAN.md`.
 
 The vendor checkout lives **outside** this repository: Industrial Park is 19 MB of
 GPL-3.0 third-party code and does not belong in git. What the repository keeps is the
-patch and the pin.
+patches and the pin.
 
 ```bash
 git clone --recursive https://github.com/igorseabra4/IndustrialPark /e/Downloads/BFBB-DELUXE-vendor/IndustrialPark
@@ -212,10 +220,12 @@ nuget restore /e/Downloads/BFBB-DELUXE-vendor/IndustrialPark/IndustrialPark.sln
 bash build.sh
 ```
 
-The pin and its two submodules are recorded in `build.sh`'s header. `build.sh` applies
-every `patches/*.patch` (idempotently) before compiling — the headless patch, and the
-xbox-fields patch that corrects five fields IP wrote in the wrong byte order for Xbox; the
-vendor tree is expected to be dirty afterwards, and only the patches are versioned.
+The pin and its two submodules are recorded in `build.sh`'s header, and `build.sh` refuses
+a checkout at any other commit. It applies every `patches/*.patch` (idempotently) before
+compiling — the headless patch (no dialog can block), and the xbox-fields patch that corrects
+five fields IP wrote in the wrong byte order for Xbox; the vendor tree is expected to be dirty
+afterwards, and only the patches are versioned. To change a patch that is already applied,
+edit the vendor file and regenerate the patch with `git -C <vendor> diff -- <its files>`.
 
 Requires Python 3 and the two input trees below. No packages beyond the standard
 library.
@@ -247,10 +257,10 @@ them up separately — git is not a substitute for a backup here.
 ## Open risks
 
 - **Nothing has run.** Structural checks and the texture oracle are all the evidence there
-  is; the first emulator run is the next step (`PLAN.md` Phase 3, remaining work). It also
-  decides the 139 CMPR textures emitted as DXT1 with transparency, a form retail never ships
-  (`tmp/rwtx/dxt1a.tsv`).
-- **Sound — 5,724 occurrences, the largest family left.** Headerless GameCube DSP-ADPCM whose
+  is, and the emulator run is deliberately the last step (`PLAN.md` Phase 3, remaining work).
+  It will also decide the 139 CMPR textures emitted as DXT1 with transparency, a form retail
+  never ships (`tmp/rwtx/dxt1a.tsv`).
+- **Sound — 5,724 occurrences, the largest family left, and the next item.** Headerless GameCube DSP-ADPCM whose
   only description is its SNDI entry; no transcoder exists in Industrial Park, but the
   decode inputs are all in the SNDI table (`FORMAT.md` F28–F31).
 - **`MODL` — measured and refuted; do not convert.** The version word is **not** a platform

@@ -1,3 +1,33 @@
+diff --git a/IndustrialPark/ArchiveEditor/Dialogs/ChooseGame.cs b/IndustrialPark/ArchiveEditor/Dialogs/ChooseGame.cs
+index bac7347..f98ab82 100644
+--- a/IndustrialPark/ArchiveEditor/Dialogs/ChooseGame.cs
++++ b/IndustrialPark/ArchiveEditor/Dialogs/ChooseGame.cs
+@@ -35,6 +35,10 @@ namespace IndustrialPark
+ 
+         public static Game GetGame()
+         {
++            // Headless builds: OpenFile loops on this while the game is Unknown, and a
++            // dialog nobody can answer would make that loop a permanent hang.
++            if (MessageBox.Suppress)
++                throw new System.IO.InvalidDataException("game not detected from the file header");
+             using (var dialog = new ChooseGame())
+             {
+                 if (dialog.ShowDialog() == DialogResult.OK)
+diff --git a/IndustrialPark/ArchiveEditor/Dialogs/ChoosePlatform.cs b/IndustrialPark/ArchiveEditor/Dialogs/ChoosePlatform.cs
+index c4a7608..7a09cbd 100644
+--- a/IndustrialPark/ArchiveEditor/Dialogs/ChoosePlatform.cs
++++ b/IndustrialPark/ArchiveEditor/Dialogs/ChoosePlatform.cs
+@@ -35,6 +35,10 @@ namespace IndustrialPark
+ 
+         public static Platform GetPlatform()
+         {
++            // Headless builds: OpenFile loops on this while the platform is Unknown, and
++            // a dialog nobody can answer would make that loop a permanent hang.
++            if (MessageBox.Suppress)
++                throw new System.IO.InvalidDataException("platform not detected from the file header");
+             using (var dialog = new ChoosePlatformDialog())
+                 if (dialog.ShowDialog() == DialogResult.OK)
+                     return dialog.platform;
 diff --git a/IndustrialPark/Assets/Shared/GenericAssetDataContainer.cs b/IndustrialPark/Assets/Shared/GenericAssetDataContainer.cs
 index d357d4f..fc7fec3 100644
 --- a/IndustrialPark/Assets/Shared/GenericAssetDataContainer.cs

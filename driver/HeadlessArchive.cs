@@ -20,9 +20,13 @@ namespace BfbbConvert
         /// that formats them into a dialog string), emitted in hport's format.</summary>
         public readonly List<string> Leftover = new List<string>();
 
-        /// <summary>The subset of Leftover that is a generic passthrough because
-        /// building failed, rather than because the type is known non-convertible.
-        /// These are the assets whose payload may not survive the platform change.</summary>
+        /// <summary>The subset of Leftover that is an AssetGeneric/AssetGenericBase: raw
+        /// bytes carried through unconverted. Three routes lead here - a deserializer
+        /// that threw (TryCreateAsset below), IP's load-time build test demoting an asset
+        /// whose round trip differed (ArchiveEditorFunctions.cs:736, no dialog, no
+        /// ParseErrors entry), and CreateAsset choosing a generic on purpose for some
+        /// classes (:835, :902, :992-995). Whatever the route, the payload leaves with
+        /// its GameCube bytes.</summary>
         public readonly List<string> Generic = new List<string>();
 
         /// <summary>Assets whose deserializer threw, with the exception message.</summary>
@@ -35,23 +39,23 @@ namespace BfbbConvert
         /// <summary>Assets that fail to serialize for the target platform.</summary>
         public readonly List<string> BuildErrors = new List<string>();
 
-        /// <summary>Replacement RWTX payloads, keyed "RWTX:name", from `hport rwtx
-        /// --emit`. Python owns the byte-level transcode because it owns the format
-        /// facts (FORMAT.md); the driver only substitutes them. It has to be the
-        /// driver, because Python has no HIP/HOP writer - parse_entries drops the
-        /// assetID at AHDR+8 and never reads ADBG.alignment - and a re-encode changes
-        /// payload size, so offsets, padding and the AHDR all have to move.</summary>
-        public readonly Dictionary<string, byte[]> RwtxOverrides =
-            new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        /// <summary>Replacement RWTX payloads from `hport rwtx --emit`, keyed by
+        /// assetID. Not by name: a name is not unique inside an archive, and hb/hb10.HOP
+        /// ships two different textures as one, which a name key gave one payload.
+        /// Python owns the byte-level transcode because it owns the format facts
+        /// (FORMAT.md); the driver only substitutes them. It has to be the driver,
+        /// because Python has no HIP/HOP writer, and a re-encode changes payload size,
+        /// so offsets, padding and the AHDR all have to move.</summary>
+        public readonly Dictionary<uint, byte[]> RwtxOverrides = new Dictionary<uint, byte[]>();
 
-        /// <summary>Pairs whose payload was replaced. IsUnconvertable matches
+        /// <summary>assetIDs whose payload was replaced. IsUnconvertable matches
         /// AssetGeneric, so without this a substituted texture would GAIN a residue
         /// entry instead of losing one.</summary>
-        public readonly HashSet<string> Substituted = new HashSet<string>(StringComparer.Ordinal);
+        public readonly HashSet<uint> Substituted = new HashSet<uint>();
 
         /// <summary>Build every asset the way BuildHipFile does, so a write failure is
         /// attributable: SetGame (:327), then the AHDR (:330). Save() reports its own
-        /// failures through a dialog (:313) and a dialog is not a reason - and for the
+        /// failures through a dialog (:315) and a dialog is not a reason - and for the
         /// reflection-driven SetGame it is not even the cause, which stays in InnerException.</summary>
         public void CheckBuildable()
         {
@@ -93,14 +97,11 @@ namespace BfbbConvert
             // A transcoded RWTX replaces its payload wholesale. Returning it here
             // rather than letting IP parse it is the same passthrough seam as the
             // catch below, pointed at one asset class on purpose.
-            if (AHDR.assetType == AssetType.Texture)
+            if (AHDR.assetType == AssetType.Texture
+                && RwtxOverrides.TryGetValue(AHDR.assetID, out byte[] replacement))
             {
-                string pair = Code(AHDR.assetType) + ":" + AHDR.ADBG.assetName;
-                if (RwtxOverrides.TryGetValue(pair, out byte[] replacement))
-                {
-                    Substituted.Add(pair);
-                    return new TranscodedAsset(AHDR, game, endianness, replacement);
-                }
+                Substituted.Add(AHDR.assetID);
+                return new TranscodedAsset(AHDR, game, endianness, replacement);
             }
 
             try
@@ -128,9 +129,9 @@ namespace BfbbConvert
             {
                 if (!IsUnconvertable(asset))
                     continue;
-                string pair = Code(asset.assetType) + ":" + asset.assetName;
-                if (Substituted.Contains(pair))
+                if (Substituted.Contains(asset.assetID))
                     continue;    // transcoded, so it is not residue any more
+                string pair = Code(asset.assetType) + ":" + asset.assetName;
                 Leftover.Add(pair);
                 if (asset is AssetGeneric || asset is AssetGenericBase)
                     Generic.Add(pair);

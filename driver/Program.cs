@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
-using System.Reflection;
 using System.Text;
 using HipHopFile;
 using IndustrialPark;
@@ -14,9 +13,10 @@ namespace BfbbConvert
     /// One archive per process, one JSON object on stdout.
     ///
     /// One process per archive is deliberate: OpenFile falls back to blocking dialogs
-    /// when it cannot detect the platform or the game (ArchiveEditorFunctions.cs:179,
-    /// :183), and Save() reports failure by showing one (:313). With those suppressed,
-    /// a bad archive still cannot outlive its own process.
+    /// when it cannot detect the platform or the game (ArchiveEditorFunctions.cs:180,
+    /// :184 - ChooseGame / ChoosePlatformDialog, which the headless patch makes throw),
+    /// and Save() reports failure by showing one (:315, IP's MessageBox, suppressed).
+    /// Whatever still escapes, a bad archive cannot outlive its own process.
     /// </summary>
     internal static class Program
     {
@@ -95,9 +95,10 @@ namespace BfbbConvert
                 archive.CollectLeftover();
                 archive.CheckBuildable();
 
-                int count = archive.AssetCount;
-                fields.Add("\"assets_in\":" + count);
-                fields.Add("\"assets_out\":" + count);
+                // The dictionary's count - what Save() writes. Assets absent from every
+                // layer never enter it, and duplicate ids collapse; `hport verify`
+                // checks the output against the source's own index for exactly that.
+                fields.Add("\"assets\":" + archive.AssetCount);
                 // rwtx_overrides counts the --rwtx transcodes substituted into this
                 // archive; hport checks it against the rows it emitted. Leftover counts
                 // the unconvertible assets that remain - no retail twin is ever
@@ -110,6 +111,11 @@ namespace BfbbConvert
                 fields.Add("\"build_errors\":" + JsonArray(archive.BuildErrors));
                 if (archive.FirstTrace != null)
                     fields.Add("\"trace\":\"" + Json(archive.FirstTrace) + "\"");
+                // The last dialog OpenFile raised, suppressed: normally IP's own list of
+                // the assets that loaded with errors (:224), the build-test demotions
+                // included - the one place IP names those. Not a failure by itself.
+                if (IndustrialPark.MessageBox.LastMessage != null)
+                    fields.Add("\"load_message\":\"" + Json(IndustrialPark.MessageBox.LastMessage) + "\"");
 
                 if (dryRun)
                 {
@@ -117,25 +123,17 @@ namespace BfbbConvert
                 }
                 else
                 {
-                    // Save() reports a failed write by showing a dialog (:313), and that
-                    // dialog is suppressed here - so silence is not success. Clearing
-                    // LastMessage first matters: OpenFile also shows dialogs (which the
-                    // suppression captures), and a stale one would fail an archive that
-                    // converted. After Save(), a non-null LastMessage is the failure.
+                    // Save() reports a failed write - WriteAllBytes included - by showing
+                    // a dialog (:315), and that dialog is suppressed here, so silence is
+                    // not success. LastMessage is cleared first because OpenFile shows
+                    // dialogs too (load_message above); after Save(), a non-null one is
+                    // the failure. FileInfo.Length throws if no file was written at all.
                     IndustrialPark.MessageBox.LastMessage = null;
                     archive.Save(outPath);
                     if (IndustrialPark.MessageBox.LastMessage != null)
                         throw new IOException("Save() failed: "
                             + IndustrialPark.MessageBox.LastMessage);
-
-                    // Second net, and the reason the dialog alone is not enough: ToBytes()
-                    // can succeed while File.WriteAllBytes dies on a full disk, leaving a
-                    // short but non-empty file behind - which would otherwise be read back
-                    // as success and cached fresh forever.
-                    var info = new FileInfo(outPath);
-                    if (!info.Exists || info.Length == 0)
-                        throw new IOException("Save() produced no output");
-                    fields.Add("\"out_bytes\":" + info.Length);
+                    fields.Add("\"out_bytes\":" + new FileInfo(outPath).Length);
                 }
             }
             catch (Exception ex)
@@ -158,8 +156,9 @@ namespace BfbbConvert
 
         /// <summary>Load the `hport rwtx --emit` index for this archive only.
         ///
-        /// index.tsv is "mod_rel \t pair \t payload", with rel relative to MOD_ROOT
-        /// and mod_rel written with forward slashes. The driver is handed --in as an
+        /// index.tsv is "mod_rel \t asset_id \t payload", with rel relative to MOD_ROOT
+        /// and mod_rel written with forward slashes; asset_id is decimal, and it is the
+        /// key - a name is not unique inside an archive. The driver is handed --in as an
         /// absolute path, so a row belongs to this archive when the normalized path
         /// ends in "/" + mod_rel - the separator is part of the test, or b1/b101.HOP
         /// would claim xb1/b101.HOP.
@@ -187,28 +186,26 @@ namespace BfbbConvert
                     continue;
                 if (!normalized.EndsWith("/" + parts[0], StringComparison.Ordinal))
                     continue;
-                archive.RwtxOverrides[parts[1]] =
+                archive.RwtxOverrides[uint.Parse(parts[1])] =
                     File.ReadAllBytes(Path.Combine(dir, parts[2]));
             }
-
         }
 
         /// <summary>SharpRenderer's static placeholder geometry is built by its device
         /// setup, which headless never runs. Asset classes read those fields directly to
-        /// size a bounding box (EntityAsset.cs:285, AssetCAM.cs:318, AssetMRKR.cs:74) and
-        /// each one names a different field, so while they are null every asset of that
-        /// kind throws in its constructor. A bounding box is render metadata and is never
-        /// serialized, so a stand-in unit cube is the honest value - the exact shape does
-        /// not reach the output. One pass covers every such field, present or future,
-        /// instead of a guard at each site.
+        /// size a bounding box (EntityAsset.cs:285, AssetCAM.cs:318, AssetMRKR.cs:74), so
+        /// while they are null every asset of that kind throws in its constructor. A
+        /// bounding box is render metadata and is never serialized, so a stand-in shape
+        /// (the corners of a cube) is the honest value - it does not reach the output.
         ///
-        /// The six List&lt;Models.Triangle&gt; fields are the same problem in a different
-        /// dress: they are the triangleSource of every Dyna type (DynaPointer.cs:88 and its
-        /// neighbours), and RenderableDynaBase.CreateBoundingBox() dereferences it at :65
-        /// with no null guard - so a null cubeTriangles throws in the constructor and the
-        /// asset falls back to raw GameCube bytes. They get an empty list, not a shape:
-        /// that is what the vendor's own headless precedent does (ArchiveEditor.cs:21-32),
-        /// and an empty list ends the NRE without claiming to be geometry.</summary>
+        /// The Triangle lists are the same problem in a different dress: they are the
+        /// triangleSource of every Dyna type (DynaPointer.cs:88 and its neighbours), and
+        /// RenderableDynaBase.CreateBoundingBox() dereferences it at :65 with no null
+        /// guard - so a null cubeTriangles throws in the constructor and the asset falls
+        /// back to raw GameCube bytes. They get an empty list, not a shape.
+        ///
+        /// The twelve fields are exactly the vendor's own headless precedent
+        /// (ArchiveEditor.cs:21-32); the vendor is pinned, so the list cannot drift.</summary>
         private static void InitRendererGeometry()
         {
             var corners = new List<Vector3>();
@@ -217,18 +214,18 @@ namespace BfbbConvert
                     for (int z = -1; z <= 1; z += 2)
                         corners.Add(new Vector3(x, y, z));
 
-            foreach (var field in typeof(SharpRenderer).GetFields(BindingFlags.Public | BindingFlags.Static))
-            {
-                if (!field.FieldType.IsGenericType
-                    || field.FieldType.GetGenericTypeDefinition() != typeof(List<>)
-                    || field.GetValue(null) != null)
-                    continue;
-
-                object fill = field.FieldType == typeof(List<Vector3>)
-                    ? new List<Vector3>(corners)
-                    : Activator.CreateInstance(field.FieldType);
-                field.SetValue(null, fill);
-            }
+            SharpRenderer.cubeVertices = new List<Vector3>(corners);
+            SharpRenderer.cylinderVertices = new List<Vector3>(corners);
+            SharpRenderer.pyramidVertices = new List<Vector3>(corners);
+            SharpRenderer.sphereVertices = new List<Vector3>(corners);
+            SharpRenderer.planeVertices = new List<Vector3>(corners);
+            SharpRenderer.torusVertices = new List<Vector3>(corners);
+            SharpRenderer.cubeTriangles = new List<IndustrialPark.Models.Triangle>();
+            SharpRenderer.cylinderTriangles = new List<IndustrialPark.Models.Triangle>();
+            SharpRenderer.pyramidTriangles = new List<IndustrialPark.Models.Triangle>();
+            SharpRenderer.sphereTriangles = new List<IndustrialPark.Models.Triangle>();
+            SharpRenderer.planeTriangles = new List<IndustrialPark.Models.Triangle>();
+            SharpRenderer.torusTriangles = new List<IndustrialPark.Models.Triangle>();
         }
 
         private static string JsonArray(IEnumerable<string> items)

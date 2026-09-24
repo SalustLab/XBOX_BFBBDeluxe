@@ -144,10 +144,10 @@ def convert_sample(rels):
     return log
 
 
-def check_conversion(rels, outdir):
+def check_conversion(recs, rels, outdir):
     """Section 8 items 1-3: re-parse every output and compare against its input."""
     for rel in rels:
-        rec = hport.recs["mod:" + rel]
+        rec = recs["mod:" + rel]
         out_path = os.path.join(outdir, rel)
         if not os.path.exists(out_path):
             check(f"{rel}: output exists", False, out_path)
@@ -169,7 +169,7 @@ def check_conversion(rels, outdir):
               ch["pcnt"] == len(assets))
 
 
-def check_residue(rels, base, per_archive, log, label="sample"):
+def check_residue(recs, rels, base, per_archive, log, label="sample"):
     """Section 8 items 4-5: confront the driver's runtime list with the parser's.
 
     The two readings come from opposite directions - hport works from the four-character
@@ -196,7 +196,7 @@ def check_residue(rels, base, per_archive, log, label="sample"):
 
     for rel in rels:
         entry = log.get("mod:" + rel)
-        rec = hport.recs.get("mod:" + rel)
+        rec = recs.get("mod:" + rel)
         if entry is None or rec is None:
             missing_records.append(rel)
             continue
@@ -239,7 +239,7 @@ def check_residue(rels, base, per_archive, log, label="sample"):
     return parser_distinct, parser_occurrences, runtime_distinct, unlisted
 
 
-def check_twins(rels, outdir):
+def check_twins(recs, rels, outdir):
     """Phase 1's semantic check on the sample: IP's output against the retail twin.
 
     For every converted asset of a TWIN_CHECKED type that retail also ships, no
@@ -248,37 +248,38 @@ def check_twins(rels, outdir):
     rule `compare --converted` reports). Other
     differences are content: the mod moved objects and repriced toll booths.
     """
-    base_of = {}
-    for r in hport.recs.values():
-        if r["tree"] == "base" and hport.is_valid(r):
-            for a in r["assets"]:
-                base_of.setdefault(a, set()).add(r["rel"])
+    base_of = hport.base_index(recs, lambda a: a.split(":", 1)[0] in TWIN_CHECKED)
     cache = {}
 
-    def payloads(root, rel):
+    def entries(root, rel):
+        """(entry, payload) per asset, in file order - read once per archive."""
         if (root, rel) not in cache:
             with open(os.path.join(root, rel), "rb") as fh:
                 d = fh.read()
-            got = {}
-            for e in hport.parse_ahdr(d):
-                got.setdefault(f"{e['type']}:{e['name']}", d[e["off"]:e["off"] + e["size"]])
-            cache[(root, rel)] = got
+            cache[(root, rel)] = [(e, d[e["off"]:e["off"] + e["size"]])
+                                  for e in hport.parse_ahdr(d)]
         return cache[(root, rel)]
+
+    def twin(rr, key):
+        return next((b for e, b in entries(hport.GAME_ROOT, rr)
+                     if f"{e['type']}:{e['name']}" == key), None)
 
     n, bad = {}, {}
     for rel in rels:
-        out = payloads(outdir, rel)
-        src = payloads(hport.MOD_ROOT, rel)
-        for key, ob in out.items():
-            t = key.split(":", 1)[0]
-            if t not in TWIN_CHECKED or key not in base_of:
+        # The source by assetID - a name repeats inside an archive with different
+        # bytes (TIMR among them), and each output is judged against its own source.
+        src = {e["id"]: b for e, b in entries(hport.MOD_ROOT, rel)}
+        for e, ob in entries(outdir, rel):
+            key = f"{e['type']}:{e['name']}"
+            t = e["type"]
+            rr = hport.twin_rel(rel, base_of.get(key))
+            if rr is None:
                 continue
-            rr = rel if rel in base_of[key] else sorted(base_of[key])[0]
-            rb = payloads(hport.GAME_ROOT, rr).get(key)
+            rb = twin(rr, key)
             if rb is None:
                 continue
             n[t] = n.get(t, 0) + 1
-            cls, swapped = hport.classify_converted(ob, src.get(key), rb)
+            cls, swapped = hport.classify_converted(ob, src.get(e["id"]), rb)
             # A passthrough has no swapped word *relative to itself* - every multi-byte
             # field of these types is simply still GameCube-ordered. It counts: an early
             # version of the xbox-fields patch made IP's load-time build test demote 196
@@ -327,6 +328,58 @@ def check_corrupt():
                      f"error={payload.get('error') if payload else out.strip()[:120]!r}")
 
 
+def check_undetected():
+    """A header that parses but names no known game must fail, not hang.
+
+    OpenFile loops on ChooseGame / ChoosePlatformDialog while detection comes back
+    Unknown (ArchiveEditorFunctions.cs:180, :184) - real Form dialogs, which the
+    MessageBox patch does not reach. The one parseable route to Game.Unknown
+    (HipFile.cs:55-66): PFLG 0x2E keeps the game at Incredibles (Section_PFLG.cs:21),
+    a PCRT date containing '/' skips the year rule, no HIPB (ex21 has none), and a
+    PLAT in the Incredibles 4-string shape of the same byte length, so the parse
+    stays aligned (Section_PLAT.cs:28-34). Anything cruder throws before the loop."""
+    src = os.path.join(hport.MOD_ROOT, "ex", "ex21.HIP")
+    if not os.path.exists(DRIVER):
+        return check("undetectable game fails with a reason", False, f"no driver at {DRIVER}")
+    with open(src, "rb") as fh:
+        data = bytearray(fh.read())
+
+    def vendor_string(s):   # HipHopFile Functions.ReadString: NUL, then pad to even
+        return s.encode() + b"\0" + (b"\0" if len(s) % 2 == 0 else b"")
+
+    i = data.find(b"PFLG")
+    data[i + 8:i + 12] = (0x2E).to_bytes(4, "big")
+    i = data.find(b" 2003", data.find(b"PCRT"))
+    data[i] = ord("/")
+    i = data.find(b"PLAT")
+    n = int.from_bytes(data[i + 4:i + 8], "big")
+    body = vendor_string("GC") + vendor_string("US Common") + vendor_string("NTSC")
+    last = n - len(body) - 1
+    last -= last % 2 == 0           # an odd length takes no pad byte
+    body += vendor_string("S" * last)
+    data[i + 8:i + 8 + n] = body + b"\0" * (n - len(body))
+
+    tmp = os.path.join(hport.WORKDIR, "tmp", "corrupt")
+    os.makedirs(tmp, exist_ok=True)
+    bad = os.path.join(tmp, "ex21.nogame.HIP")
+    with open(bad, "wb") as fh:
+        fh.write(data)
+    rc, out, err, timed_out = run(
+        [DRIVER, "--in", bad, "--out", os.path.join(tmp, "ex21.nogame.out.HIP")], timeout=60)
+    if timed_out:
+        return check("undetectable game fails with a reason", False,
+                     "TIMED OUT - OpenFile is looping on a hidden ChooseGame dialog")
+    payload = None
+    if out.strip():
+        try:
+            payload = json.loads(out.strip().splitlines()[-1])
+        except json.JSONDecodeError:
+            payload = None
+    ok = payload is not None and payload.get("status") != "ok" and bool(payload.get("error"))
+    return check("undetectable game fails with a reason", ok,
+                 f"rc={rc} error={payload.get('error') if payload else out.strip()[:120]!r}")
+
+
 def check_scan_idempotent():
     """Section 8 item 7: converting must not disturb the ledger."""
     rc, out, err, t = run([sys.executable, os.path.join(ROOT, "hport.py"), "scan"], timeout=3600)
@@ -342,13 +395,17 @@ def main():
     hport.safe_console()  # driver error text holds more than cp1252 can print
 
     print("=== sample ===")
-    hport.recs = hport.load_ledger()
-    if not hport.recs:
+    try:
+        recs = hport.load_ledger()
+    except ValueError as ex:
+        print(f"gate: {ex}", file=sys.stderr)
+        return 1
+    if not recs:
         print("ledger empty - run: python hport.py scan", file=sys.stderr)
         return 1
 
-    base, hard, per_archive = residue_sets(hport.recs)
-    zero = pick_zero_residue(hport.recs, per_archive)
+    base, hard, per_archive = residue_sets(recs)
+    zero = pick_zero_residue(recs, per_archive)
     sample = list(SAMPLE) + ([zero] if zero else [])
     print(f"  zero-residue archive: {zero}")
 
@@ -359,24 +416,27 @@ def main():
         check(f"{rel} converted", entry.get("status") == "ok", entry.get("error") or "")
 
     print("=== checks (section 8) ===")
-    check_conversion(sample, GATE_OUT)
-    check_residue(sample, base, per_archive, sample_log, label="sample")
-    check_twins(sample, GATE_OUT)
+    check_conversion(recs, sample, GATE_OUT)
+    check_residue(recs, sample, base, per_archive, sample_log, label="sample")
+    check_twins(recs, sample, GATE_OUT)
     check_corrupt()
+    check_undetected()
     check_scan_idempotent()
 
     if not fast:
         print("=== full residue sweep (248 archives, dry run) ===")
-        all_rels = sorted(r["rel"] for r in hport.recs.values()
+        all_rels = sorted(r["rel"] for r in recs.values()
                           if r["tree"] == "mod" and hport.is_valid(r))
         rc, out, err, timed_out = hport_convert(all_rels, extra=["--residue-only"], timeout=None)
-        print(f"  rc={rc}")
         for line in out.strip().splitlines()[-12:]:
             print(f"  | {line}")
+        # 1 is "ran, and residue remains" - the expected answer of a dry sweep.
+        # 3 is an archive that failed, 2 a precondition, None a hang.
+        check("[all] dry sweep ran every archive", rc in (0, 1), f"rc={rc}")
         # The dry sweep's own records: residue_only, and so un-swept by construction.
         sweep_log = hport.load_convert_log(residue_only=True)
         distinct, occurrences, _runtime, unlisted = check_residue(
-            all_rels, base, per_archive, sweep_log, label="all")
+            recs, all_rels, base, per_archive, sweep_log, label="all")
         check(f"[all] parser distinct == {len(hard)} (FORMAT.md F13)", distinct == hard)
         check(f"[all] parser occurrences == 3811 (FORMAT.md F13)", occurrences == 3811,
               f"got {occurrences}")

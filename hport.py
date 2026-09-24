@@ -38,7 +38,7 @@ CONVERT_LOG = os.path.join(WORKDIR, "convert-log.jsonl")
 DRIVER = os.path.join(WORKDIR, "build", "bfbbconvert.exe")
 
 # Directories under GAME_ROOT that do not belong to the game (never scan/package).
-NOT_GAME = {"Battle for Bikini Bottom DELUXE [1.0.3]", "CLAUDE.md", "BFBB-DELUXE-Xbox-Port"}
+NOT_GAME = {"Battle for Bikini Bottom DELUXE [1.0.3]", "BFBB-DELUXE-Xbox-Port"}
 
 # FORMAT.md F9 - Industrial Park, ArchiveEditorFunctions.GetUnconvertableAssets().
 # WARNING: several type codes carry a trailing space (FORMAT.md F11).
@@ -57,30 +57,10 @@ def parse_entries(data):
 
     fileOffset is absolute in the file, not relative to the payload region: the
     writer adds the stream's own start (HipFile.cs:329). fileSize excludes the
-    plusValue padding that follows the payload.
+    plusValue padding that follows the payload. A tuple view of parse_ahdr, so
+    there is one scanner and one sane-size rule to get right.
     """
-    out = []
-    i = 0
-    while True:
-        i = data.find(b"AHDR", i)
-        if i < 0:
-            break
-        sz = int.from_bytes(data[i + 4:i + 8], "big")
-        if not (0x20 <= sz <= 0x800):
-            i += 4
-            continue
-        typ = data[i + 12:i + 16].decode("latin-1", "replace")
-        off = int.from_bytes(data[i + 16:i + 20], "big")
-        size = int.from_bytes(data[i + 20:i + 24], "big")
-        name = ""
-        j = data.find(b"ADBG", i + 8, i + 8 + sz)
-        if j > 0:
-            asz = int.from_bytes(data[j + 4:j + 8], "big")
-            nlen = asz - 8 if 8 < asz <= 0x400 else 24
-            name = data[j + 12:j + 12 + nlen].split(b"\x00")[0].decode("latin-1", "replace")
-        out.append((typ, name, off, size))
-        i += 8
-    return out
+    return [(e["type"], e["name"], e["off"], e["size"]) for e in parse_ahdr(data)]
 
 
 def parse_ahdr(data):
@@ -88,8 +68,8 @@ def parse_ahdr(data):
 
     Keys: type, name, id (AHDR+8, unique within an archive - F15), off, size,
     flags (AHDR+28), align (ADBG+8, F16), checksum (the ADBG's last u32). The
-    same scan and the same sane-size rule as parse_entries, so the two agree on
-    which entries exist; parse_entries keeps its tuple shape for its callers.
+    one AHDR scanner: parse_entries is a view of it. An `AHDR` whose fixed fields
+    would run past the end of the file is not an entry (it is payload bytes).
     """
     out = []
     i = 0
@@ -101,6 +81,8 @@ def parse_ahdr(data):
         if not (0x20 <= sz <= 0x800):
             i += 4
             continue
+        if i + 32 > len(data):
+            break
         aid, typ, off, size, _plus, flags = struct.unpack_from(">I4sIIII", data, i + 8)
         e = {"type": typ.decode("latin-1", "replace"), "name": "", "id": aid, "off": off,
              "size": size, "flags": flags, "align": None, "checksum": None}
@@ -162,10 +144,11 @@ RW_PLAT_GC = 0x06000000
 RW_VERSION_GC = 0x1003FFFF
 RW_VERSION_XBOX = 0x1400FFFF
 
-# rasterFormatFlags bits (vendor TextureRasterFormat.cs). The colour-model field
-# at 0x0F00 is what says whether a texture is paletted - NOT bitDepth, which is
-# true of both a 4-bit CMPR texture and an 8-bit paletted one. Reading the model
-# from here is the difference between 10,134 CMPR occurrences and a mislabel.
+# rasterFormatFlags bits (vendor TextureRasterFormat.cs). Paletted-ness is the
+# PAL8/PAL4 bits (0x2000/0x4000) - NOT bitDepth, which is <= 8 for both a 4-bit
+# CMPR texture and an 8-bit paletted one; testing the bits is the difference
+# between 10,134 CMPR occurrences and a mislabel. 0x0F00 is the colour model of
+# the texels or palette entries (C565, RGB5A3, ...); CMPR's model is 0.
 RW_COLOR_MODEL = 0x0F00
 RW_PAL8 = 0x2000
 RW_PAL4 = 0x4000
@@ -186,7 +169,7 @@ SNDI_XBOX_ENTRY = 44
 # The GC entry as the vendor reads it, in read order - (offset, width, name) per
 # AssetSNDI_GCN_V1.Read(). Used to attribute a differing byte to the field it
 # landed in, which is how the driver's SNDI rewrite is explained rather than
-# guessed at (NEXT_PHASE.md 3.1 left that open).
+# guessed at (FORMAT.md F30).
 SNDI_GC_FIELDS = (
     (0, 4, "num_samples"), (4, 4, "num_adpcm_nibbles"), (8, 4, "sample_rate"),
     (12, 2, "Loop"), (14, 2, "format"),
@@ -207,7 +190,6 @@ SNDI_GC_SENTINEL = 0xCDCDCDCD
 RW_GEOMETRY_LIST = 0x1A
 RW_WORLD = 0x0B
 RW_PLATFORM_050E = 0x50E      # per-geometry descriptor; vertex count at +8
-RW_PLATFORM_0510 = 0x510
 JSP_TAG = 0xBEEF01
 JSP_TAG2 = 0xBEEF02
 JSP_TAG3 = 0xBEEF03
@@ -292,19 +274,23 @@ def walk_archives(root, skip=()):
 
 
 def load_ledger():
+    """The durable state. A line that does not parse is an error, not a skip: the
+    next save_ledger would silently erase whatever record it held. (The convert log
+    is a derived cache and may skip; this may not.)"""
     recs = {}
     if not os.path.exists(LEDGER):
         return recs
     with open(LEDGER, "r", encoding="utf-8") as fh:
-        for line in fh:
+        for n, line in enumerate(fh, 1):
             line = line.strip()
             if not line:
                 continue
             try:
                 r = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            recs[r["key"]] = r
+                recs[r["key"]] = r
+            except (json.JSONDecodeError, KeyError, TypeError) as ex:
+                raise ValueError(f"{LEDGER}:{n}: unreadable record ({ex}) - restore "
+                                 f"it with: git checkout -- ledger.jsonl") from None
     return recs
 
 
@@ -318,7 +304,14 @@ def save_ledger(recs):
 
 
 def scan_tree(tree, root, recs, skip=(), force=False):
-    """Fill/update records. Skips unchanged files by (size, mtime) - PLAN F3."""
+    """Fill/update records. Skips unchanged files by (size, mtime).
+
+    Refuses a root that does not exist: os.walk yields nothing for one, and the
+    drop-what-disappeared pass below would then delete every record of the tree.
+    """
+    if not os.path.isdir(root):
+        raise FileNotFoundError(f"input tree missing: {root} - refusing to drop "
+                                f"its {tree} records")
     seen = set()
     n_parsed = n_skipped = 0
     for path, rel in walk_archives(root, skip):
@@ -589,12 +582,16 @@ def convert_archive(rel, timeout, residue_only, rwtx_dir=None, outdir=OUTDIR):
         rec["duration_ms"] = int((time.time() - started) * 1000)
         return rec
 
-    os.makedirs(os.path.dirname(out), exist_ok=True)
+    if not residue_only:
+        os.makedirs(os.path.dirname(out), exist_ok=True)
     cmd = [DRIVER, "--in", src, "--out", out] + (["--dry-run"] if residue_only else [])
     if effective_rwtx is not None:
         cmd += ["--rwtx", effective_rwtx]
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        # utf-8 + replace: the JSON line is ASCII by construction, but a crash can
+        # put anything on stderr, and a decode error here would escape as a raise.
+        p = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace",
+                           timeout=timeout)
     except subprocess.TimeoutExpired:
         rec.update(status="failed", error=f"timeout after {timeout}s (child killed)")
         rec["duration_ms"] = int((time.time() - started) * 1000)
@@ -654,12 +651,17 @@ def convert(args, recs):
 
     expected = (rwtx_index_counts(rwtx_dir)
                 if rwtx_dir is not None and not args.residue_only else Counter())
-    sig = driver_sig(rwtx_dir)
+    # The signature convert_archive records - it never hands a dry run --rwtx, so
+    # neither may the comparison, or a `--residue-only --rwtx` run never resumes.
+    sig = driver_sig(None if args.residue_only else rwtx_dir)
     n_ok = n_failed = n_skipped = leftover_occurrences = 0
     for rel, _rec in targets:
-        st = os.stat(os.path.join(MOD_ROOT, rel))
+        try:
+            st = os.stat(os.path.join(MOD_ROOT, rel))
+        except OSError:
+            st = None           # gone since the scan: convert_archive records why
         prev = log.get("mod:" + rel)
-        fresh = (prev
+        fresh = (prev and st
                  and prev.get("src_size") == st.st_size
                  and prev.get("src_mtime") == int(st.st_mtime)
                  and prev.get("driver_sig") == sig
@@ -684,7 +686,7 @@ def convert(args, recs):
         else:
             n_ok += 1
             print(f"  + {rel} {entry.get('status')} "
-                  f"assets={entry.get('assets_in')}->{entry.get('assets_out')} "
+                  f"assets={entry.get('assets')} "
                   f"leftover={entry.get('leftover_occurrences')} {entry.get('duration_ms')}ms")
 
     print(f"\nconvert: {n_ok} ok, {n_failed} failed, {n_skipped} skipped; "
@@ -764,6 +766,26 @@ def check_scan(data, rel, entries):
     return ""
 
 
+def base_index(recs, keep=lambda pair: True):
+    """{`type:name`: set of retail rels shipping it}, for the pairs `keep` accepts."""
+    out = defaultdict(set)
+    for r in recs.values():
+        if r["tree"] == "base" and is_valid(r):
+            for a in r["assets"]:
+                if keep(a):
+                    out[a].add(r["rel"])
+    return out
+
+
+def twin_rel(rel, cands):
+    """The retail archive a mod asset's twin is read from: the same rel when retail
+    ships the pair there, else the first rel that does, or None when none does.
+    One rule for every verb that reads twins, so their numbers predict each other."""
+    if not cands:
+        return None
+    return rel if rel in cands else sorted(cands)[0]
+
+
 def substitutable(recs, log):
     """(targets, base_of, missing) - the set the gate reconciles, and twin homes.
 
@@ -773,11 +795,7 @@ def substitutable(recs, log):
     including the 8 pairs whose code is not in UNCONVERTIBLE but which Industrial
     Park refused as a class. Keying on UNCONVERTIBLE alone silently loses them.
     """
-    base_of = defaultdict(set)
-    for r in recs.values():
-        if r["tree"] == "base" and is_valid(r):
-            for a in r["assets"]:
-                base_of[a].add(r["rel"])
+    base_of = base_index(recs)
     base_all = set(base_of)
 
     targets, missing = {}, []
@@ -820,15 +838,14 @@ def compare(recs, args):
         print("compare: no substitutable pairs in the ledger", file=sys.stderr)
         return 2
 
-    # Twin resolution: prefer the same rel, else the first that has it - the same
-    # rule a same-rel substitution would follow, so the numbers predict it.
+    # Twin resolution is twin_rel's - the rule a same-rel substitution would
+    # follow, so the numbers predict it.
     plan = {}
     need = defaultdict(set)
     for rel, pairs in targets.items():
         rows = []
         for p in pairs:
-            cands = base_of.get(p) or set()
-            rr = rel if rel in cands else (sorted(cands)[0] if cands else None)
+            rr = twin_rel(rel, base_of.get(p))
             if rr is None:
                 continue
             rows.append((p, rr))
@@ -1014,21 +1031,15 @@ def compare_converted(recs, args):
     if not os.path.isdir(GAME_ROOT) or not os.path.isdir(OUTDIR):
         print("compare --converted: an input tree or out/ is missing", file=sys.stderr)
         return 2
-    base_of = defaultdict(set)
-    for r in recs.values():
-        if r["tree"] == "base" and is_valid(r):
-            for a in r["assets"]:
-                if a.split(":", 1)[0] not in UNCONVERTIBLE:
-                    base_of[a].add(r["rel"])
+    base_of = base_index(recs, lambda a: a.split(":", 1)[0] not in UNCONVERTIBLE)
 
     # Plan from the ledger alone, then read each retail archive once - as compare().
     mods = sorted(r["rel"] for r in recs.values() if r["tree"] == "mod" and is_valid(r))
     plan, need = {}, defaultdict(set)
     for rel in mods:
         for a in set(recs["mod:" + rel]["assets"]):
-            cands = base_of.get(a)
-            if cands:
-                rr = rel if rel in cands else sorted(cands)[0]
+            rr = twin_rel(rel, base_of.get(a))
+            if rr is not None:
                 plan[(rel, a)] = rr
                 need[rr].add(a)
     retail = {}
@@ -1054,22 +1065,21 @@ def compare_converted(recs, args):
             odata = fh.read()
         with open(os.path.join(MOD_ROOT, rel), "rb") as fh:
             sdata = fh.read()
-        src = {}
-        for e in parse_ahdr(sdata):
-            src.setdefault(f"{e['type']}:{e['name']}", sdata[e["off"]:e["off"] + e["size"]])
-        seen = set()
+        # The source by assetID, which the conversion keeps (verify asserts it). A name
+        # is not an identity - 30 mod names repeat inside an archive with different
+        # bytes - so every output asset is measured against its own source.
+        src = {e["id"]: sdata[e["off"]:e["off"] + e["size"]] for e in parse_ahdr(sdata)}
         for e in parse_ahdr(odata):
             key = f"{e['type']}:{e['name']}"
-            if key in seen or (rel, key) not in plan:
+            if (rel, key) not in plan:
                 continue
-            seen.add(key)
             got = retail.get((plan[(rel, key)], key))
             if got is None:
                 continue
             re_, rb = got
             ob = odata[e["off"]:e["off"] + e["size"]]
             t = e["type"]
-            cls, swapped = classify_converted(ob, src.get(key), rb)
+            cls, swapped = classify_converted(ob, src.get(e["id"]), rb)
             swap_offs[t].update(swapped)
             per_type[t][cls] += 1
             for f in ("id", "flags", "align", "checksum"):
@@ -1113,8 +1123,8 @@ def compare_converted(recs, args):
 # Phase 3, measurement only. The handoff ordered the residue by return; this reads
 # each unconvertible payload and reports what it IS, so the work is sized from
 # bytes rather than from the handoff's premises. Three of those did not survive
-# contact with the data - see FORMAT.md F17/F18 and NEXT_PHASE.md's correction
-# note. Writes nothing, and touches neither the ledger nor the convert log.
+# contact with the data - see FORMAT.md F17/F18 and F24. Writes nothing, and
+# touches neither the ledger nor the convert log.
 
 
 def rw_texture_info(buf):
@@ -1258,7 +1268,7 @@ def jsp_shape(buf):
         verts = [struct.unpack_from("<I", buf, o + 12 + 8)[0]
                  for _d, t, _l, o, _p in secs
                  if t == RW_PLATFORM_050E and o + 24 <= len(buf)]
-        native = any(t == RW_PLATFORM_0510 for _d, t, _l, _o, _p in secs)
+        native = any(t == RW_NATIVE_DATA_PLG for _d, t, _l, _o, _p in secs)
         return (("jsp-clump-native" if native else "jsp-clump"),
                 f"{len(geoms)} geoms {sum(verts)} verts", verts)
     if roots[0] == JSP_TAG:
@@ -1279,15 +1289,15 @@ def rw_residue_class(typ, buf):
                         palette region at all
           gc-direct     GC-versioned, anything else
 
-    The RWTX split reads the colour model out of rasterFormatFlags (0x0F00), NOT
+    The RWTX split reads the PAL8/PAL4 bits of rasterFormatFlags, NOT
     bitDepth. `bitDepth <= 8` is true of a 4-bit CMPR texture AND of an 8-bit
     paletted one, so classifying on it reported all 10,134 CMPR occurrences as
     `gc-paletted` - a defect this used to have. Paletted-ness is exactly what
     the vendor tests for (TextureNativeStruct_0001.cs:107).
     MODL  gc-native     carries a NativeDataPLG (0x510) chunk: platform-native
                         geometry, which Industrial Park cannot rebuild at all.
-                        Tested BEFORE the version word on purpose - all 934 of
-                        this mod's native payloads are stamped 0x1400ffff, so a
+                        Tested BEFORE the version word on purpose - 964 of the
+                        mod's 974 native payloads are stamped 0x1400ffff, so a
                         word-first test calls them `xbox` and never looks. That
                         ordering is what made F18 report "only 10 native".
           xbox          residual: root version 0x1400ffff, no native chunk
@@ -1330,7 +1340,7 @@ def rw_residue_class(typ, buf):
             return "unparsed", ""
         ver = struct.unpack_from("<I", buf, 8)[0]
         # Order matters and is asserted in --selftest: native data is platform-native
-        # geometry whatever word the clump carries, and 934 of this mod's payloads
+        # geometry whatever word the clump carries, and 964 of this mod's payloads
         # carry both the chunk and the 0x1400ffff word (F24).
         if any(t == RW_NATIVE_DATA_PLG for _d, t, _l, _o, _p in secs):
             return "gc-native", f"0x{ver:08x} NativeDataPLG_0510"
@@ -1478,7 +1488,7 @@ def sound_verb(recs, args):
        headerless, so its length is knowable only through the table: the test is
        whether ceil32(ceil(num_adpcm_nibbles/2)) reproduces the archive's payload
        sizes as a multiset, per kind. Exceptions are listed, never averaged away.
-    3. What the driver rewrote, attributed to field. NEXT_PHASE.md 3.1 recorded
+    3. What the driver rewrote, attributed to field. An earlier handoff recorded
        "16-bit values that wrap" and "Nothing here is endianness" from a sample;
        attributing every differing byte to the field it landed in either supports
        that or replaces it.
@@ -2195,14 +2205,37 @@ def rgba_error(a, b):
                for p, q in vis) / (3 * len(vis))
 
 
+def rwtx_transcodes(data):
+    """[(entry, raw, body, got)] for every RWTX asset of one archive, in file order.
+
+    One row per asset - per assetID, unique within an archive (F15) - never per
+    `RWTX:name`. The name is not an identity: hb/hb10.HOP holds two different
+    textures under one name, and a name-keyed transcode gave both the first one's
+    texels. `entry` is parse_ahdr's; `raw` is None when the extent runs past EOF,
+    `body` None when the source is not a GameCube TXD, `got` None when it is one
+    no target covers.
+    """
+    rows = []
+    for e in parse_ahdr(data):
+        if e["type"] != "RWTX":
+            continue
+        raw = payload(data, e["off"], e["size"])
+        body = gc_rwtx_body(raw) if raw else None
+        rows.append((e, raw, body, build_xbox_rwtx(body) if body else None))
+    return rows
+
+
 def rwtx_verb(recs, args):
     """Phase 3.1 verb. Read-only unless --emit DIR; mirrors compare/classify.
 
     Python does the byte-level work and hands the driver a replacement payload
     per asset; the driver re-lays-out offsets, padding and the AHDR. Python
-    cannot write a HIP/HOP - parse_entries drops the assetID at AHDR+8 and never
-    reads ADBG.alignment - and a re-encode changes payload size, so the payload
-    cannot be patched in place either.
+    cannot write a HIP/HOP - it has no writer for the layout, ADBG.alignment
+    included - and a re-encode changes payload size, so the payload cannot be
+    patched in place either.
+
+    index.tsv is `mod_rel, asset_id, payload`: the driver substitutes by assetID,
+    and takes exactly three columns (it skips any other row shape).
     """
     if not os.path.isdir(MOD_ROOT):
         print(f"rwtx: input tree missing: {MOD_ROOT}", file=sys.stderr)
@@ -2210,7 +2243,7 @@ def rwtx_verb(recs, args):
 
     emit = os.path.abspath(args.emit) if args.emit else None
     index, flagged = [], []
-    made = {}          # (rel, pair) -> (note, payload), kept only for --oracle
+    made = {}          # (rel, asset_id) -> (pair, note, payload), kept only for --oracle
     roundtrip_bad = Counter()
     n_occ = n_ok = n_empty = 0
     src_bytes = out_bytes = 0
@@ -2222,37 +2255,26 @@ def rwtx_verb(recs, args):
         rel = r["rel"]
         with open(os.path.join(MOD_ROOT, rel), "rb") as fh:
             data = fh.read()
-        entries = parse_entries(data)
-        err = check_scan(data, rel, entries)
+        err = check_scan(data, rel, parse_entries(data))
         if err:
             print(f"rwtx: {err}", file=sys.stderr)
             return 2
 
-        seen = set()
-        for t, n, off, size in entries:
-            if t != "RWTX":
-                continue
-            pair = f"{t}:{n}"
-            if pair in seen:                       # once per archive, as F13 counts
-                continue
-            seen.add(pair)
-            raw = payload(data, off, size)
+        for e, raw, body, got in rwtx_transcodes(data):
+            pair = f"RWTX:{e['name']}"
             if raw is None:
-                print(f"rwtx: {rel}: {pair} payload {off}+{size} runs past EOF",
-                      file=sys.stderr)
+                print(f"rwtx: {rel}: {pair} payload {e['off']}+{e['size']} runs past "
+                      f"the end of the file", file=sys.stderr)
                 return 2
             n_occ += 1
             if not raw:
                 n_empty += 1
                 continue
-
-            body = gc_rwtx_body(raw)
             if body is None:
                 info = rw_texture_info(raw)
                 refused["already-xbox" if info and info["platform"] in RW_PLAT_XBOX
                         else "unreadable"] += 1
                 continue
-            got = build_xbox_rwtx(body)
             if got is None:
                 refused[f"unencodable d{body['depth']}"] += 1
                 continue
@@ -2263,24 +2285,25 @@ def rwtx_verb(recs, args):
             out_bytes += len(new)
             targets[note] += 1
             if note == "cmpr->dxt1a":
-                flagged.append((rel, pair))
+                flagged.append((rel, str(e["id"]), pair))
             if args.oracle:
-                made[(rel, pair)] = (note, new)
+                made[(rel, e["id"])] = (pair, note, new)
                 # The half of the oracle retail cannot confound: the output, decoded,
-                # must be the source, decoded - texel for texel, level 0. Retail's twin
-                # can be another version of the texture; the source cannot.
+                # must be the source, decoded - texel for texel, on every level it
+                # carries. Retail's twin can be another version; the source cannot.
                 back = xbox_rwtx_body(new)
-                if gc_level_rgba(body, 0) != (xbox_level_rgba(back, 0) if back else None):
+                if back is None or any(gc_level_rgba(body, i) != xbox_level_rgba(back, i)
+                                       for i in range(back["mips"])):
                     roundtrip_bad[note] += 1
             if emit:
                 sub = os.path.join(emit, rel.replace("/", os.sep))
                 os.makedirs(sub, exist_ok=True)
-                fn = pair.replace(":", "_") + ".bin"
+                fn = f"{e['id']}.bin"
                 with open(os.path.join(sub, fn), "wb") as fh:
                     fh.write(new)
-                index.append((rel, pair, sub[len(emit) + 1:] + os.sep + fn))
+                index.append((rel, str(e["id"]), sub[len(emit) + 1:] + os.sep + fn))
 
-    print(f"rwtx: {n_occ} occurrences, {n_ok} transcoded, {len(refused)} refused")
+    print(f"rwtx: {n_occ} occurrences, {n_ok} transcoded, {sum(refused.values())} refused")
     if n_empty:
         print(f"  {n_empty} zero-length payloads (the 'empty' class, left as-is)")
     print()
@@ -2296,23 +2319,23 @@ def rwtx_verb(recs, args):
     print("        PAL8 and 32bpp at level 0, as all 6,257 non-DXT retail textures are.")
     if flagged:
         print(f"  {len(flagged)} cmpr->dxt1a: DXT1 with transparency, which retail never "
-              f"ships - test these on the emulator first")
+              f"ships - the first thing to look at on the emulator")
 
     if args.oracle:
         print()
-        print(f"round trip (output decoded == source decoded, level 0): "
+        print(f"round trip (output decoded == source decoded, every level): "
               f"{n_ok - sum(roundtrip_bad.values())} of {n_ok} exact"
               + "".join(f"; {k} {v} not" for k, v in roundtrip_bad.most_common()))
         rwtx_oracle(recs, made)
 
     if emit:
         with open(os.path.join(emit, "index.tsv"), "w", encoding="utf-8") as fh:
-            fh.write("mod_rel\tpair\tpayload\n")
+            fh.write("mod_rel\tasset_id\tpayload\n")
             for row in index:
                 fh.write("\t".join(row) + "\n")
         # Not a column of index.tsv: the driver requires exactly three.
         with open(os.path.join(emit, "dxt1a.tsv"), "w", encoding="utf-8") as fh:
-            fh.write("mod_rel\tpair\n")
+            fh.write("mod_rel\tasset_id\tpair\n")
             for row in flagged:
                 fh.write("\t".join(row) + "\n")
         print(f"\nemit: {emit} ({len(index)} payloads + index.tsv, dxt1a.tsv)")
@@ -2322,8 +2345,8 @@ def rwtx_verb(recs, args):
 def rwtx_oracle(recs, made):
     """Every transcoded texture against its retail twin, decoded - the pixel check.
 
-    The twin is the same `RWTX:name` in the same rel when retail has it, else the
-    first rel that does (compare()'s rule). Output and twin are both decoded by
+    The twin is twin_rel's: the same `RWTX:name` in the same rel when retail has
+    it, else the first rel that does. Output and twin are both decoded by
     xbox_level_rgba, which is written from retail's bytes and shares no layout
     code with the encoder. A twin of another size is counted, not compared: the
     mod resized it, and no transcode can be judged against that.
@@ -2331,19 +2354,13 @@ def rwtx_oracle(recs, made):
     Read the median, not the max: F7's "differs" applies here too, and a texture
     the mod recoloured scores high for a reason no encoder can fix.
     """
-    base_of = defaultdict(list)
-    for r in recs.values():
-        if r["tree"] == "base" and is_valid(r):
-            for a in r["assets"]:
-                if a.startswith("RWTX:"):
-                    base_of[a].append(r["rel"])
+    base_of = base_index(recs, lambda a: a.startswith("RWTX:"))
     need = defaultdict(set)
     plan = {}
-    for rel, pair in made:
-        cands = base_of.get(pair)
-        if cands:
-            rr = rel if rel in cands else sorted(cands)[0]
-            plan[(rel, pair)] = rr
+    for (rel, aid), (pair, _note, _new) in made.items():
+        rr = twin_rel(rel, base_of.get(pair))
+        if rr is not None:
+            plan[(rel, aid)] = rr
             need[rr].add(pair)
 
     retail = {}
@@ -2358,8 +2375,8 @@ def rwtx_oracle(recs, made):
     errs = defaultdict(list)
     skipped = Counter()
     cache = {}
-    for (rel, pair), rr in sorted(plan.items()):
-        note, new = made[(rel, pair)]
+    for (rel, aid), rr in sorted(plan.items()):
+        pair, note, new = made[(rel, aid)]
         ck = (new, rr, pair)
         if ck not in cache:
             mine, twin = xbox_rwtx_body(new), xbox_rwtx_body(retail.get((rr, pair)))
@@ -2476,7 +2493,7 @@ def selftest():
     # Phase 3.1. The tile-grid level table is asserted against three real families
     # - a square 8bpp paletted one, a multi-mip 4bpp CMPR one, and a multi-mip
     # 32bpp one - because a per-level "round up to 32" rule fits the square cases
-    # and is wrong for the rest (30x8 at 4bpp is 320 B, not 288). gc_rwtx_body
+    # and is wrong for the rest (32x8 at 4bpp is 320 B, not 288). gc_rwtx_body
     # refuses rather than guesses, so a regression reads as 'refused', not as a
     # wrongly-sized raster.
     raws = {n: payload(data, off, size) for t, n, off, size in entries if t == "RWTX"}
@@ -2518,8 +2535,8 @@ def selftest():
           f"edge/interior raw={r_raw:.2f} untiled={r_lin:.2f}")
     bad += 0 if ok else 1
 
-    # 4bpp with no PAL4/PAL8 bit is CMPR, not paletted. Reading the colour model
-    # out of rasterFormatFlags is the whole difference; classifying on bitDepth
+    # 4bpp with no PAL4/PAL8 bit is CMPR, not paletted. Reading those bits of
+    # rasterFormatFlags is the whole difference; classifying on bitDepth
     # <= 8 conflates them and mislabelled all 10,134 CMPR occurrences.
     ok = rw_residue_class("RWTX", raws.get("chr_fish_C.RW3"))[0] == "gc-cmpr"
     print(f"  [{'ok' if ok else 'FAIL'}] RWTX classifier: 4bpp reads as "
@@ -2576,6 +2593,17 @@ def selftest():
               + (", every level byte-equal" if fam == "cmpr->dxt1" else ""))
         bad += 0 if ok else 1
 
+    # Identity is the assetID (F15), not the name. hb/hb10.HOP ships two different
+    # textures as "hb10_Flying dutchman graveyard " (mean RGB 55 apart); keyed by
+    # name, both left as the first one's transcode. Each must come from its own source.
+    with open(os.path.join(MOD_ROOT, "hb", "hb10.HOP"), "rb") as fh:
+        rows = [(e["id"], got[0]) for e, _raw, _body, got in rwtx_transcodes(fh.read())
+                if e["name"] == "hb10_Flying dutchman graveyard " and got]
+    ok = len(rows) == 2 and rows[0][0] != rows[1][0] and rows[0][1] != rows[1][1]
+    print(f"  [{'ok' if ok else 'FAIL'}] RWTX identity by assetID: hb10's same-name pair "
+          f"-> {len(rows)} transcodes, {len({p for _i, p in rows})} distinct")
+    bad += 0 if ok else 1
+
     # Non-square swizzle, checked on alpha: bc/bc08.HOP's ui_prawn_icon (128x64) is
     # recoloured by the mod, so RGB cannot be the key, but its alpha mask is not -
     # 0.26 when the interleave runs x-first, 58.7 when it runs y-first.
@@ -2598,7 +2626,7 @@ def selftest():
     # driver (see convert_archive), so its leftover is un-swept while its driver_sig
     # claims the swept configuration - byte-for-byte the sig a real swept run writes.
     # Reading "was rwtx_dir set" as "was substitution applied" therefore mislabels it,
-    # and NEXT_PHASE.md §1's last-wins problem becomes unfixable.
+    # and the last-wins reading of the log (CLAUDE.md, "Gotchas") becomes unfixable.
     era_cases = [
         ({}, False),                                       # pre-rwtx era
         ({"residue_only": True}, False),                   # un-swept measurement
@@ -2609,6 +2637,21 @@ def selftest():
     print(f"  [{'ok' if not wrong else 'FAIL'}] convert-log era predicate: "
           f"{len(era_cases) - len(wrong)}/{len(era_cases)} records classified")
     bad += 0 if not wrong else 1
+
+    # scan on a tree that is not there must refuse, not "drop the records of files
+    # that disappeared": os.walk yields nothing for a missing root, which would read
+    # as every archive deleted, and save_ledger would persist it. Synthetic, like the
+    # era check - the ledger is the one file this must never touch.
+    probe = {"base:x.HIP": {"key": "base:x.HIP", "tree": "base"}}
+    try:
+        scan_tree("base", os.path.join(WORKDIR, "no-such-tree"), probe)
+        refused = False
+    except FileNotFoundError:
+        refused = True
+    ok = refused and list(probe) == ["base:x.HIP"]
+    print(f"  [{'ok' if ok else 'FAIL'}] scan refuses a missing root: "
+          f"{'refused' if refused else 'scanned it'}, {len(probe)} record(s) kept")
+    bad += 0 if ok else 1
 
     # Phase 3.2's branches. The defect this repo keeps repeating (F23, F24) is a
     # classifier that tests the general case first and returns, so what is asserted
@@ -2676,7 +2719,7 @@ def selftest():
 def verify(recs):
     """Check every converted output against its ledger record and against itself.
 
-    Four checks per archive, each one a way the sweep can be wrong while every
+    The checks per archive, each one a way the sweep can be wrong while every
     driver message reads "ok":
 
       n_assets  the output indexes exactly the assets the source did. This is not
@@ -2689,6 +2732,8 @@ def verify(recs):
       HIPB      LegacySave suppresses the chunk. Retail has zero in 121/121.
       identity  the same (assetID, type, name) multiset as the source - a count
                 survives one asset dropped and another duplicated.
+      RWTX      no texture still GameCube-shaped (an un-swept output), and no two
+                textures with different sources sharing one output payload.
 
     It also declares, without failing, every convertible-type asset whose output
     bytes are still the GameCube source's: the driver's passthroughs and the
@@ -2697,7 +2742,7 @@ def verify(recs):
 
     Missing output is reported but is not a failure on its own: before the sweep
     there is nothing to check. "verify passes" means every ledger archive has an
-    output that survives all three - so an incomplete sweep exits 2, not 0.
+    output that survives all of them - so an incomplete sweep exits 2, not 0.
     """
     todo = [r for r in recs.values()
             if r["tree"] == "mod" and is_valid(r) and r.get("n_assets") is not None]
@@ -2743,6 +2788,29 @@ def verify(recs):
             if e["type"] not in UNCONVERTIBLE and e["size"] and \
                     data[e["off"]:e["off"] + e["size"]] == src_bytes.get(e["id"]):
                 unchanged[e["type"]] += 1
+
+        # Textures, by content. A GameCube-shaped RWTX is an un-swept output - the
+        # gate once reverted 8 archives to exactly that, and every other check here
+        # passed. Two textures the source keeps apart must not leave as one payload:
+        # hb/hb10.HOP's two "hb10_Flying dutchman graveyard " did, while substitution
+        # was keyed by name rather than by assetID.
+        gc_left = collapsed = 0
+        first_id = {}
+        for e in oe:
+            if e["type"] != "RWTX" or not e["size"]:
+                continue
+            ob = data[e["off"]:e["off"] + e["size"]]
+            info = rw_texture_info(ob)
+            if info is not None and info["platform"] == RW_PLAT_GC:
+                gc_left += 1
+            other = first_id.setdefault(ob, e["id"])
+            if other != e["id"] and src_bytes.get(other) != src_bytes.get(e["id"]):
+                collapsed += 1
+        if gc_left:
+            problems.append(f"{gc_left} RWTX still GameCube-shaped (un-swept output)")
+        if collapsed:
+            problems.append(f"{collapsed} RWTX share another texture's payload "
+                            f"although their sources differ")
 
         if problems:
             bad.append(rel)
@@ -2820,74 +2888,41 @@ def main():
     if args.selftest:
         return selftest()
 
-    if args.verb == "convert":
+    try:
         recs = load_ledger()
-        if not recs:
-            print("ledger empty - run: hport scan", file=sys.stderr)
-            return 2
-        return convert(args, recs)
-
-    if args.verb == "verify":
-        recs = load_ledger()
-        if not recs:
-            print("ledger empty - run: hport scan", file=sys.stderr)
-            return 2
-        return verify(recs)
-
-    if args.verb == "compare":
-        recs = load_ledger()
-        if not recs:
-            print("ledger empty - run: hport scan", file=sys.stderr)
-            return 2
-        return compare_converted(recs, args) if args.converted else compare(recs, args)
-
-    if args.verb == "classify":
-        recs = load_ledger()
-        if not recs:
-            print("ledger empty - run: hport scan", file=sys.stderr)
-            return 2
-        return classify_residue(recs, args)
-
-    if args.verb == "rwtx":
-        recs = load_ledger()
-        if not recs:
-            print("ledger empty - run: hport scan", file=sys.stderr)
-            return 2
-        return rwtx_verb(recs, args)
-
-    if args.verb == "sound":
-        recs = load_ledger()
-        if not recs:
-            print("ledger empty - run: hport scan", file=sys.stderr)
-            return 2
-        return sound_verb(recs, args)
-
-    if args.verb == "jsp":
-        recs = load_ledger()
-        if not recs:
-            print("ledger empty - run: hport scan", file=sys.stderr)
-            return 2
-        return jsp_verb(recs, args)
-
-    if args.verb == "scan":
-        recs = load_ledger()
-        print(f"ledger: {len(recs)} existing records")
-        p, s = scan_tree("base", GAME_ROOT, recs, skip=NOT_GAME, force=args.force)
-        print(f"base: {p} parsed, {s} unchanged")
-        p, s = scan_tree("mod", MOD_ROOT, recs, force=args.force)
-        print(f"mod : {p} parsed, {s} unchanged")
-        save_ledger(recs)
-        print(f"ledger saved: {LEDGER} ({len(recs)} records)")
-        return 0
-
-    recs = load_ledger()
+        if args.verb == "scan":
+            return scan(recs, args)
+    except (ValueError, FileNotFoundError) as ex:
+        print(f"{args.verb}: {ex}", file=sys.stderr)
+        return 2
     if not recs:
         print("ledger empty - run: hport scan", file=sys.stderr)
-        return 1
-    if args.verb == "report":
-        view_report(recs)
-    elif args.verb == "residual":
-        view_residual(recs)
+        return 2
+
+    verbs = {
+        "convert": lambda: convert(args, recs),
+        "verify": lambda: verify(recs),
+        "compare": lambda: (compare_converted if args.converted else compare)(recs, args),
+        "classify": lambda: classify_residue(recs, args),
+        "rwtx": lambda: rwtx_verb(recs, args),
+        "sound": lambda: sound_verb(recs, args),
+        "jsp": lambda: jsp_verb(recs, args),
+        "report": lambda: view_report(recs) or 0,
+        "residual": lambda: view_residual(recs) or 0,
+    }
+    return verbs[args.verb]()
+
+
+def scan(recs, args):
+    """Both trees, then one save - so a tree that is missing stops the run before
+    anything is written (scan_tree raises; main turns that into exit 2)."""
+    print(f"ledger: {len(recs)} existing records")
+    p, s = scan_tree("base", GAME_ROOT, recs, skip=NOT_GAME, force=args.force)
+    print(f"base: {p} parsed, {s} unchanged")
+    p, s = scan_tree("mod", MOD_ROOT, recs, force=args.force)
+    print(f"mod : {p} parsed, {s} unchanged")
+    save_ledger(recs)
+    print(f"ledger saved: {LEDGER} ({len(recs)} records)")
     return 0
 
 
