@@ -108,7 +108,8 @@ swizzle, R/B-swapped palettes, two GameCube colour models misread — and passed
 repo had, because none decoded a texel. An audit caught it against the retail twins, which were
 in the tree all along; `--selftest` now checks seven fixtures against them.
 
-**3.2 — MODL: measured and refuted. Not converted.** The re-stamp experiment `PLAN.md`
+**3.2 — MODL: the re-stamp measured and refuted (2026-09-22; the geometry is re-encoded since,
+§3.7).** The re-stamp experiment `PLAN.md`
 prescribed does not reproduce the twin, so that item's own rule fires: stop and report. The
 version word turns out not to be a platform marker at all — retail ships **both** words across
 all 6,727 of its MODL payloads — and the real discriminator is `NativeDataPLG` (0x0510):
@@ -182,6 +183,16 @@ measured next (`FORMAT.md` F49–F52): the skin is a GameCube encoding too, with
 weights quantized to 1/128, and one atomic flag follows MatEffects. The rest passes through.
 The level JSPs' other sections followed (F53–F54): only their geometry needs rebuilding.
 
+**3.7 — native geometry, re-encoded (2026-09-24; `FORMAT.md` §5j).** `hport geom --emit tmp/geom`
+rebuilds every native MODL and level-JSP clump as generic Geometry from the mod's own bytes —
+**1,227 of 1,227, 0 refused**, no retail payload substituted — and `convert --geom` sweeps them
+in. `geom --oracle` checks each against its source (19,291 geometries' values and header, 1,466
+skins) and its retail twin: every twinned geometry reads as its source did, with retail's
+header and **retail's winding on all 19,122 exact ones**; section by section, only F52's two
+changes. Byte equality with retail is not the criterion: retail's strips and vertex order are its
+own stripification, not the GameCube display lists (F55). The driver's residue falls to
+**13,768**, of which 13,514 are the mod's already-generic MODLs; `out/` is **2.386 GiB**.
+
 ## Layout
 
 Four artifacts, in layers. Each layer has exactly one job.
@@ -191,7 +202,7 @@ Four artifacts, in layers. Each layer has exactly one job.
 | `FORMAT.md` | L0 | Byte-level truth about the `HIP`/`HOP` format. Every fact carries how it was measured. |
 | `ledger.jsonl` | L1/L2 | The only durable state store — 373 records, one JSON object per line. Nothing else holds state. |
 | `PLAN.md` | spec | The executable plan: context, measured facts, phases 0–5, risks. |
-| `hport.py` | driver | The tool. `scan`, `report`, `residual`, `--selftest` (Phase 0), `convert` (Phase 1), `verify`, `rwtx` (Phase 3.1) and `sound` (Phase 3.2) — each with `--emit` to write and `--oracle` to check, `sound` read-only without them — and the read-only Phase 3 verbs `compare`, `classify`, `jsp` and `geom`. |
+| `hport.py` | driver | The tool. `scan`, `report`, `residual`, `--selftest` (Phase 0), `convert` (Phase 1), `verify`, `rwtx` (Phase 3.1), `sound` (Phase 3.2) and `geom` (Phase 3 item 1) — each with `--emit` to write and `--oracle` to check, `sound` and `geom` read-only measurements without them — and the read-only Phase 3 verbs `compare`, `classify` and `jsp`. |
 
 `package` is named in the verb list but not yet implemented — that is Phase 5. `verify` was
 Phase 4's verb and is implemented early, because the Phase 2 sweep is unverifiable without
@@ -219,7 +230,8 @@ python hport.py rwtx --emit tmp/rwtx            # transcode the textures (Phase 
 python hport.py convert --all --rwtx tmp/rwtx   # ...and sweep them into out/
 python hport.py rwtx --oracle                   # decode every transcode against its retail twin
 python hport.py sound --emit tmp/sound --oracle # transcode the sound and check it (Phase 3.2)
-python hport.py convert --all --rwtx tmp/rwtx --sound tmp/sound   # sweep both into out/
+python hport.py geom --emit tmp/geom --oracle   # re-encode native geometry and check it
+python hport.py convert --all --rwtx tmp/rwtx --sound tmp/sound --geom tmp/geom   # sweep all three into out/
 
 python gate_phase1.py         # the Phase 1 gate (--fast skips the 248-archive sweep)
 bash build.sh                 # build IndustrialPark and the driver
@@ -268,7 +280,7 @@ The inputs — deliberately. Both are large, opaque binaries and both are
 - the retail Xbox tree (1.73 GiB; its folder also holds the mod, ~3.2 GB together)
 - the DELUXE mod's `files/` overlay
 
-The converted output (`out/`, 2.338 GiB after the Phase 3.2 sweep) is likewise ignored.
+The converted output (`out/`, 2.386 GiB after the geometry sweep) is likewise ignored.
 
 They are inputs, not work product, and they are not ours to redistribute. Back
 them up separately — git is not a substitute for a backup here.
@@ -293,18 +305,14 @@ them up separately — git is not a substitute for a backup here.
 - **Sound: what only a running game can settle** (`FORMAT.md` F44, §5f). `b1/b103.HOP` still
   holds 4.88 MB of in-RAM sound as ADPCM, above retail's heaviest 4.27 MB; the 56 `CIN` rows are
   written in a form retail never ships; `SNDS` is assumed to stream rather than load.
-- **Size.** `out/` is 2.338 GiB against retail's 1.727 — the sound as PCM is most of the
+- **Size.** `out/` is 2.386 GiB against retail's 1.727 — the sound as PCM is most of the
   difference. What free space the target HDD has is not established.
-- **`MODL` — measured and refuted; do not convert.** The version word is **not** a platform
-  marker: retail ships both `0x1003ffff` and `0x1400ffff` across all 6,727 of its MODL
-  payloads. What separates the classes is `NativeDataPLG` (0x0510) — **974** mod occurrences
-  carry it, **zero** retail payloads do, and every one of them differs from its twin, its
-  geometry living in a native chunk beside a 40-byte stub Struct where retail's lives in the
-  Struct. Detection **is** a real RenderWare section walk — the markers are C# class names,
-  not strings in the file, and `0x03` is a *Frame* under a FrameList but an *Extension* under
-  a Clump, so the walk must carry its parent. But the walk was the easy half: the classifier
-  tested the version word *first* and returned on it, which is where the old "only 10 native"
-  came from. **11,012 pairs are byte-identical to retail and need nothing** (`FORMAT.md` F24).
+- **Native geometry is re-encoded but has never been drawn** (`FORMAT.md` §5j). Checked value
+  for value, header and winding against source and retail, but three choices only the run can
+  confirm: texture flag `0x10000` kept as the mod set it on every native texture (retail's twins
+  never set it; F56); Morph, SkyMipmap and the root HAnim left out as the native export did
+  (retail's `prolog_BSP0` level loads without them; F54); and retail's own strip and vertex order
+  not reproduced (F55). The level JSPs' collision tables (`JSPInfo`) are not converted yet.
 
 `PLAN.md` lists the rest. The three facts where `FORMAT.md` and `PLAN.md` used to
 disagree are closed in both documents now (`PLAN.md` § "Open reconciliation items"), which is also where the two

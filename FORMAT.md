@@ -497,7 +497,26 @@ retail, 253 mod native and 3 mod generic. `--selftest` asserts the rebase on
 its BinMesh indices (F46), and nothing else: no skin, no Right-To-Render. Everything else passes
 through as the mod has it, part by part. Two things are left open for item 1.3 to decide: texture
 flag `0x10000` (the mod's value, which no retail level ships, or retail's) and the three omitted
-variants (optional on a single retail level).
+variants (optional on a single retail level). Both were decided in §5j.
+
+## 5j. Native geometry, re-encoded (F55–F57, measured 2026-09-24)
+
+Phase 3 item 1.3: the writer §5g–§5i called for. `python hport.py geom --emit DIR` writes one generic
+payload per native MODL and clump JSP entry (`reencode_clump`, keyed by assetID) and
+`python hport.py geom --oracle` (≈2 min, read-only) checks every one against two answer keys: the
+mod's own bytes and the retail twin. `--selftest` asserts the section tree's round trip and the
+re-encode on `newscaster_bind`, `king_neptune_bind`, `robot_chuck_bind` and the three parts of
+`hb01_hub_all_ext`. F55 and F56 were measured first by a scratch census over both trees (every
+twinned native MODL geometry; every Texture Struct against the mip count of the RWTX of the same
+name in its own archive); the header and winding halves of F55 are re-derived by `geom --oracle`.
+The user's decisions for this step (2026-09-24): the oracle is value- and header-exact, byte
+equality with retail reported, not required; Morph, SkyMipmap and the root HAnim stay omitted.
+
+| # | fact | how it was measured |
+|---|---|---|
+| F55 | **The native stub keeps retail's header; retail's strips and vertex order are its own.** The 40-byte stub Struct is `flags | 0x01000000, numTriangles, numVertices, numMorphTargets, sphere (4 f), 0, 0`, and on **1,426 of 1,426** twinned exact MODL geometries its flags less the native bit, numTriangles, numMorphTargets (1) and bounding sphere are retail's; numVertices is the position pool (F46). Retail's BinMesh is a **tristrip with indices** (flags 1) on all 1,426, one mesh per native mesh, in the same material order. **But retail's strips are not the GC display lists joined:** `newscaster_bind`'s second geometry is 6 GC strips of 44 indices against one retail strip of 45 in another order, `king_neptune_bind` 2,791 against 2,781. Retail's vertex order is the GC position-slot order on 389 of the 417 geometries without seams, and with seams retail repeats vertices beyond the distinct set in 577 of 1,009. So a strip, a triangle order and a vertex order reproducing retail's cannot be derived from the mod's bytes, and **byte equality with retail is not a criterion** (a Struct is byte-identical in 253 JSP geometries and no MODL). No native geometry carries a second UV set (0 of 19,291) | scratch census (twinned MODL: `header`, `binmesh flags`, `mesh count`, `vertex order`); `geom --oracle` (`header = retail`, `Struct byte-identical to retail`); the strip counts by a scratch read of `b1/b101.HOP` |
+| F56 | **Texture flag `0x10000` does not describe the raster.** The native export sets it on every texture whatever its GameCube raster's mip count: MODL 747 with mips and 880 without, JSP 9,479 and 7,922. Retail's models set it mostly on textures *without* mips (862 of 871). So it is not "has mipmaps", and it is not a property of the GC raster that a transcode could have changed. What it means stays unmeasured; **the re-encoder keeps the mod's value** (item 1.3's rule: change it only if it described the GC raster). Retail's twins of the native MODLs never set it (0 of 1,579), so it is one of the things the emulator run looks at | scratch census (`tex 0x10000 x mips>1`, both trees; `retail MODL twin tex`) |
+| F57 | **The re-encode is exact against both answer keys.** **1,227 of 1,227** native entries re-encoded (974 MODL, 253 JSP; F48's 219 counts a truncated name once per archive), **0 refused**. Against the source: every geometry's values (19,291), its header (flags, morphs, sphere = the stub's, 19,291) and every skin's bones and weights (1,466 through `skin_diff`) equal; numTriangles equals the stub's on 19,160 and falls short on 131 by zero-area triangles only (F46). Against retail: every twinned geometry reads as its source did (MODL 1,426 exact, 8 the mod's edits; JSP 17,696 exact, 70 edits); **the winding is retail's on every exact geometry** (1,426 + 17,696): strip triangle *k* is `(a, b, c)` for even *k* and `(b, a, c)` for odd, which `geometry_diff`'s set comparison could not see; the header is retail's on all 1,426 MODL and 17,637 JSP geometries, the other 59 differing in numTriangles alone (the zero-area shortfall). Section by section (`modl_sections`, `jsp_sections`), **only the F52 changes** occur on 933/933 MODL and 69/69 stems: NativeData gone and Right-To-Render `1 → 2` under MatEffects. The generic Skin is F49's per vertex: indices through the position slot, or `used[m // 3]` for a rigid skin with weight 1; weights `u8/128`, which `skin_quant` maps back to the same bytes; matrices byte-swapped word by word, never re-read as floats (their w column is garbage, F49). In `out/`, all 1,227 payloads are byte-identical to the emit, and `verify` finds no NativeData left | `geom --emit tmp/geom --oracle`; `verify` (`geometry`); `--selftest` (`RW section tree round trip`, `re-encode`, `re-encoded skin`, `re-encoded sections`, `re-encoded level`) |
 
 ## 6. `.HIP` and `.HOP` are INDEPENDENT archives
 
@@ -550,7 +569,7 @@ an empty asset, not an external pointer. This reads every archive (~3.2 GB), so 
 is deliberately **not** part of `--selftest`.
 
 **Numbering.** `F`-numbers belong to this file and form a single contiguous series,
-**F1–F54**, plus **F32b**, a sub-fact of F32 — every number means exactly one thing. `PLAN.md`'s conversion and tooling
+**F1–F57**, plus **F32b**, a sub-fact of F32 — every number means exactly one thing. `PLAN.md`'s conversion and tooling
 facts use a separate **`P`** series (P1–P6), so the two documents can be cited side by
 side without ambiguity. `hport.py:29` used to read `"SNDS added in F12"`, a fact
 number that never existed; the SNDS fact is part of **F9** and the citation has been

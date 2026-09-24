@@ -10,8 +10,8 @@ Verbs: scan | convert | residual | verify | compare | classify | rwtx | sound
        | jsp | geom | package | report
 Implemented: scan | report | residual | convert | verify | compare | classify
              | rwtx | sound | jsp | geom | --selftest
-Phases: 0 = scan/report/selftest, 1 = convert, 3 = compare + classify + sound +
-        jsp + geom (all measure-only) and rwtx (measure-only unless --emit), 4 = verify
+Phases: 0 = scan/report/selftest, 1 = convert, 3 = compare + classify + jsp (all
+        measure-only) and rwtx, sound, geom (measure-only unless --emit), 4 = verify
         (done early - the Phase 2 sweep is unverifiable without it), 5 = package
 """
 import argparse
@@ -430,8 +430,9 @@ def view_residual(recs):
 # that escapes becomes one marked-failed archive instead of a hung sweep.
 
 
-def driver_sig(rwtx_dir=None, sound_dir=None):
-    """The inputs a record was produced from, as "<size>:<mtime>[|rwtx:...][|sound:...]".
+def driver_sig(rwtx_dir=None, sound_dir=None, geom_dir=None):
+    """The inputs a record was produced from, as
+    "<size>:<mtime>[|rwtx:...][|sound:...][|geom:...]".
 
     Without the driver half, the resume check cannot see a rebuilt converter: the
     source archive is unchanged, so a record written by the *previous* binary still
@@ -441,14 +442,15 @@ def driver_sig(rwtx_dir=None, sound_dir=None):
     The --rwtx half is the same argument one step further out: re-emitting the
     payloads changes what the driver writes without touching the driver binary or
     the source, so without it a re-emit would be invisible and the tree would keep
-    an older transcode forever. --sound's index is the same argument again.
+    an older transcode forever. --sound's and --geom's indexes are the same
+    argument again.
     """
     try:
         st = os.stat(DRIVER)
         sig = f"{st.st_size}:{int(st.st_mtime)}"
     except OSError:
         sig = ""
-    for tag, d in (("rwtx", rwtx_dir), ("sound", sound_dir)):
+    for tag, d in (("rwtx", rwtx_dir), ("sound", sound_dir), ("geom", geom_dir)):
         if d is None:
             continue
         try:
@@ -460,7 +462,7 @@ def driver_sig(rwtx_dir=None, sound_dir=None):
 
 
 def convert_log_era(rec):
-    """True when the driver actually received --rwtx or --sound for this record.
+    """True when the driver actually received --rwtx, --sound or --geom for this record.
 
     Not the same as "rwtx_dir is set", and the difference is not academic:
     convert_archive records the requested directory but passes it to the driver
@@ -470,7 +472,8 @@ def convert_log_era(rec):
     mislabels exactly that record - which is also the one record that can make
     convert's resume treat a never-done conversion as fresh.
     """
-    return bool(rec.get("rwtx_dir") or rec.get("sound_dir")) and not rec.get("residue_only")
+    return (bool(rec.get("rwtx_dir") or rec.get("sound_dir") or rec.get("geom_dir"))
+            and not rec.get("residue_only"))
 
 
 def load_convert_log(rwtx=None, residue_only=None):
@@ -555,7 +558,8 @@ def rwtx_index_counts(rwtx_dir):
     return counts
 
 
-def convert_archive(rel, timeout, residue_only, rwtx_dir=None, outdir=OUTDIR, sound_dir=None):
+def convert_archive(rel, timeout, residue_only, rwtx_dir=None, outdir=OUTDIR, sound_dir=None,
+                    geom_dir=None):
     """Run the driver on one archive. Returns a log record; never raises.
 
     `outdir` exists for the gate, which converts its sample into a scratch tree:
@@ -573,13 +577,16 @@ def convert_archive(rel, timeout, residue_only, rwtx_dir=None, outdir=OUTDIR, so
     # as fresh. Keep the two uses derived from one value so they cannot drift again.
     effective_rwtx = rwtx_dir if not residue_only else None
     effective_sound = sound_dir if not residue_only else None
+    effective_geom = geom_dir if not residue_only else None
     rec = {"key": key, "rel": rel, "in_path": src,
            "out_path": None if residue_only else out, "residue_only": residue_only,
-           "driver_sig": driver_sig(effective_rwtx, effective_sound)}
+           "driver_sig": driver_sig(effective_rwtx, effective_sound, effective_geom)}
     if rwtx_dir is not None:
         rec["rwtx_dir"] = rwtx_dir
     if sound_dir is not None:
         rec["sound_dir"] = sound_dir
+    if geom_dir is not None:
+        rec["geom_dir"] = geom_dir
     try:
         st = os.stat(src)
         rec["src_size"] = st.st_size
@@ -596,6 +603,8 @@ def convert_archive(rel, timeout, residue_only, rwtx_dir=None, outdir=OUTDIR, so
         cmd += ["--rwtx", effective_rwtx]
     if effective_sound is not None:
         cmd += ["--sound", effective_sound]
+    if effective_geom is not None:
+        cmd += ["--geom", effective_geom]
     try:
         # utf-8 + replace: the JSON line is ASCII by construction, but a crash can
         # put anything on stderr, and a decode error here would escape as a raise.
@@ -652,8 +661,9 @@ def convert(args, recs):
 
     rwtx_dir = os.path.abspath(args.rwtx) if args.rwtx else None
     sound_dir = os.path.abspath(args.sound) if args.sound else None
+    geom_dir = os.path.abspath(args.geom) if args.geom else None
     expected = Counter()
-    for flag, d in (("rwtx", rwtx_dir), ("sound", sound_dir)):
+    for flag, d in (("rwtx", rwtx_dir), ("sound", sound_dir), ("geom", geom_dir)):
         if d is None or args.residue_only:
             continue
         if not os.path.isfile(os.path.join(d, "index.tsv")):
@@ -662,9 +672,9 @@ def convert(args, recs):
                   file=sys.stderr)
             return 2
         expected.update(rwtx_index_counts(d))
-    # The signature convert_archive records - it never hands a dry run --rwtx or
-    # --sound, so neither may the comparison, or a dry run with them never resumes.
-    sig = driver_sig() if args.residue_only else driver_sig(rwtx_dir, sound_dir)
+    # The signature convert_archive records - it never hands a dry run --rwtx,
+    # --sound or --geom, so neither may the comparison, or a dry run never resumes.
+    sig = driver_sig() if args.residue_only else driver_sig(rwtx_dir, sound_dir, geom_dir)
     n_ok = n_failed = n_skipped = leftover_occurrences = 0
     for rel, _rec in targets:
         try:
@@ -684,12 +694,12 @@ def convert(args, recs):
             continue
 
         entry = convert_archive(rel, args.timeout, args.residue_only, rwtx_dir,
-                                sound_dir=sound_dir)
+                                sound_dir=sound_dir, geom_dir=geom_dir)
         want = expected.get(rel, 0)
         if entry.get("status") != "failed" and entry.get("rwtx_overrides") != want:
             entry["status"] = "failed"
             entry["error"] = (f"overrides: {entry.get('rwtx_overrides')} applied, "
-                              f"{want} emitted for this archive (--rwtx + --sound)")
+                              f"{want} emitted for this archive (--rwtx + --sound + --geom)")
         append_convert_log(entry)
         leftover_occurrences += entry.get("leftover_occurrences") or 0
         if entry.get("status") == "failed":
@@ -2444,20 +2454,28 @@ def gc_native_vertices(buf, g):
             out.append(None if k is None else pools[k][1][idx[k]])
         return tuple(out)
 
-    verts, tris = [], []
+    verts, tris, meshes_out = [], [], []
     try:
         for strips in lists:
+            mesh = []
             for s in strips:
+                mesh.append(list(range(len(verts), len(verts) + len(s))))
                 verts.extend(value(i) for i in s)
+            meshes_out.append(mesh)
             tris.extend(tuple(value(i) for i in t) for t in _strip_tris(strips))
     except IndexError:
         return None, "index past its pool"
     kp = have.get("pos")
     pidx = [i[kp] for strips in lists for s in strips for i in s] if kp is not None else None
+    k2 = have.get("uv2")
+    uv2 = [pools[k2][1][i[k2]] for strips in lists for s in strips for i in s] \
+        if k2 is not None else None
     # pidx: each vertex's position-pool slot, where a weighted skin keeps its bones
     # (F49); mtx: its matrix byte, a rigid skin's bone (used[m // 3]), else None.
+    # strips: per BinMesh mesh, its strips as indices into verts (the re-encoder's
+    # input); uv2: a second UV set per vertex, which ATTR_ORDER leaves out.
     return {"verts": verts, "tris": tris, "extra": extra, "pidx": pidx,
-            "mtx": mtx if extra else None}, None
+            "mtx": mtx if extra else None, "strips": meshes_out, "uv2": uv2}, None
 
 
 ATTR_ORDER = ("pos", "nrm", "col", "uv")
@@ -2707,6 +2725,29 @@ def skin_diff(gk, gv, rk, rv):
     return out
 
 
+def rw_skin_diff(ak, av, bk, bv):
+    """skin_diff for two generic skins - a re-encoded one against retail: every
+    vertex of b must find a vertex of a of the same value with the same bones and
+    the same quantized weights (F50: a u8/128 weight re-quantizes to its byte)."""
+    out = []
+    if (ak["nb"], ak["nu"], ak["mw"], ak["used"]) != (bk["nb"], bk["nu"], bk["mw"], bk["used"]):
+        out.append("header")
+    if len(ak["mats"]) != len(bk["mats"]) or any(
+            a != b for k, (a, b) in enumerate(zip(ak["mats"], bk["mats"]))
+            if k % 16 not in SKIN_MATRIX_PAD):
+        out.append("matrices")
+    at = defaultdict(list)
+    for k, v in enumerate(av["verts"]):
+        at[v].append(k)
+    for i, v in enumerate(bv["verts"]):
+        want = (bk["idx"][4 * i:4 * i + 4], skin_quant(bk["w"][i]))
+        if not any((ak["idx"][4 * k:4 * k + 4], skin_quant(ak["w"][k])) == want
+                   for k in at.get(v, ())):
+            out.append("vertex")
+            break
+    return out
+
+
 def rw_frames(buf):
     """[(rotation+position bytes, parent, HAnim body | None)] of a clump's FrameList,
     one per frame in list order; frame k's extension is the FrameList's k-th."""
@@ -2773,6 +2814,10 @@ def modl_sections(buf, rbuf, mods, rets):
     out = only_in(mp, rp)
     for i, ((_s, m, _w), (_t, r, _x)) in enumerate(zip(mods, rets)):
         gk, why = gc_skin(skin_body(buf, i), stub_vertices(buf, i))
+        diff = skin_diff
+        if gk is None and why == "not a native skin":     # a re-encoded payload (1.3)
+            gk, why = rw_skin(skin_body(buf, i), stub_vertices(buf, i))
+            diff = rw_skin_diff
         rk, rwhy = rw_skin(skin_body(rbuf, i), stub_vertices(rbuf, i))
         if why == rwhy == "no skin":
             continue
@@ -2781,7 +2826,7 @@ def modl_sections(buf, rbuf, mods, rets):
         elif not m or not r or geometry_diff(m, r):
             out.append(("skin", "not judged: the geometry differs"))
         else:
-            d = skin_diff(gk, m, rk, r)
+            d = diff(gk, m, rk, r)
             out.append(("skin", "matches retail" if not d else "differs: " + ",".join(d)))
             out.append(("skin kind", f"max weights {gk['mw']}, "
                                      f"{'one bone' if gk['nu'] == 1 else 'several bones'}"))
@@ -3215,6 +3260,496 @@ def geom_verb(recs, args):
         print(f"\ntsv: {path} ({len(detail)} rows)")
     return 1 if (oracle["over"] or oracle["short, unexplained"]
                  or oracle["refused (not decoded)"] or skin_bad) else 0
+
+
+# ------------------------------------ native geometry re-encode (Phase 3 item 1.3)
+# GameCube native -> generic Geometry, from the mod's own bytes; retail's twin is the
+# answer key, never the product (NEXT_PHASE §3 item 1, the user's decision).
+#
+# A payload is read as a section tree, the native Geometries are rebuilt, and the
+# rest is written back as the mod has it. rw_tree recurses exactly where rw_paths
+# does (RW_CONTAINERS), so a Skin or MatEffects body is one opaque leaf.
+
+def rw_tree(buf, off=0, end=None):
+    """[[type, version, body]] of the sections in buf[off:end]; body is the bytes of
+    a leaf, the child list of a container. Bytes that do not form a whole section
+    come back as [None, None, bytes], so rw_pack gives back every byte it read."""
+    end = len(buf) if end is None else end
+    out = []
+    while off + 12 <= end:
+        t, ln, ver = struct.unpack_from("<III", buf, off)
+        e = off + 12 + ln
+        if e > end:
+            break
+        out.append([t, ver, rw_tree(buf, off + 12, e) if t in RW_CONTAINERS
+                    else buf[off + 12:e]])
+        off = e
+    if off < end:
+        out.append([None, None, buf[off:end]])
+    return out
+
+
+def rw_pack(nodes):
+    """The bytes of an rw_tree, every section length recomputed from its body."""
+    out = []
+    for t, ver, body in nodes:
+        if t is None:
+            out.append(body)
+            continue
+        b = rw_pack(body) if isinstance(body, list) else body
+        out.append(struct.pack("<III", t, len(b), ver) + b)
+    return b"".join(out)
+
+
+def _child(nodes, t):
+    return next((n for n in nodes if n[0] == t), None)
+
+
+def rw_geometry_header(buf, g):
+    """(flags, numTriangles, numMorphTargets, morph 0's sphere and hasVertices /
+    hasNormals words) of a generic Geometry Struct - what the native stub carries of
+    retail's own header (F55), numVertices aside: the stub's is the position pool."""
+    o = g["struct"] + 12
+    flags, nt, nv, nm = struct.unpack_from("<IIII", buf, o)
+    ntex = (flags >> 16) & 0xFF or (2 if flags & 0x80 else 1 if flags & 0x04 else 0)
+    p = o + 16 + (4 * nv if flags & 0x08 else 0) + 8 * nv * ntex + 8 * nt
+    return flags, nt, nm, buf[p:p + 24]
+
+
+def solid_windings(tris):
+    """The triangles with area as oriented position triples, each rotated to start
+    at its least position: equal sets mean the same faces facing the same way."""
+    out = set()
+    for t in solid_tris(tris):
+        p = [v[0] for v in t]
+        k = p.index(min(p))
+        out.add(tuple(p[k:] + p[:k]))
+    return out
+
+
+def _join_strips(strips):
+    """One strip from several: each joined by repeating the previous strip's last
+    index and the next one's first - one more when needed, so every strip starts
+    on an even position and keeps its winding. The joins are degenerate triangles."""
+    out = []
+    for s in strips:
+        if out and s:
+            out += [out[-1], s[0]]
+            if len(out) % 2:
+                out.append(s[0])
+        out += s
+    return out
+
+
+def _generic_skin(body, npos, order):
+    """(a generic Skin PLG body over the re-encoded vertices, None), or (None,
+    reason). F49-F50: bones and u8 weights per position slot become four indices
+    and four floats per vertex - weights u8/128, which skin_quant maps back to the
+    same bytes; a rigid skin's bone is used[matrix byte // 3], weight 1. The
+    matrices are byte-swapped word by word, never re-read as floats: their w
+    column is uninitialised and may hold any bit pattern."""
+    gk, why = gc_skin(body, npos)
+    if gk is None:
+        return None, why
+    mw, used = gk["mw"], gk["used"]
+    if mw > 4:
+        return None, f"max weights {mw}"
+    idx, ws = [], []
+    for slot, m, _v in order:
+        if mw > 1:
+            p = slot * mw
+            idx.append(gk["idx"][p:p + mw] + bytes(4 - mw))
+            ws.append(struct.pack("<4f", *([x / 128 for x in gk["w"][p:p + mw]] + [0.0] * (4 - mw))))
+        else:
+            if m // 3 >= len(used):
+                return None, f"matrix byte {m} past used[{len(used)}]"
+            idx.append(bytes([used[m // 3], 0, 0, 0]))
+            ws.append(struct.pack("<4f", 1.0, 0.0, 0.0, 0.0))
+    nb, nu = gk["nb"], gk["nu"]
+    start = 20 + nu + (2 * mw * npos if mw > 1 else 0)
+    raw = body[start:start + 64 * nb]
+    mats = b"".join(raw[k:k + 4][::-1] for k in range(0, len(raw), 4))
+    return bytes([nb, nu, mw, body[19]]) + used + b"".join(idx) + b"".join(ws) \
+        + mats + gk["tail"], None
+
+
+def reencode_geometry(node):
+    """(the Geometry node rebuilt generic, None), or (None, reason) - refuse, never
+    guess. The native stub keeps retail's header (F55): its flags less the native
+    bit, numTriangles, numMorphTargets and sphere are written as they are.
+
+    Vertices: one per distinct (position slot, matrix byte, value), in slot order
+    - retail's own order wherever a geometry has no seams (F55); the matrix byte
+    and the slot are part of the key because a rigid skin's bone is the first and a
+    weighted skin's the second (F49). Triangles and the BinMesh come from the GC
+    strips, mesh by mesh; the BinMesh is a tristrip with indices, as retail's."""
+    _t, _ver, kids = node
+    gbuf = rw_pack([node])
+    g = geometry_list(gbuf)[0]
+    if g["native"] is None:
+        return node, None
+    gv, why = gc_native_vertices(gbuf, g)
+    if gv is None:
+        return None, why
+    st, ext = _child(kids, RW_STRUCT), _child(kids, RW_EXTENSION)
+    bm = _child(ext[2], RW_PLATFORM_050E) if ext else None
+    if st is None or len(st[2]) != 40:
+        return None, "stub struct not 40 bytes"
+    flags, _nt, _npos, nm = struct.unpack_from("<IIII", st[2])
+    flags &= ~RW_NATIVE_GEOMETRY
+    ver = st[1]
+    lib = (((ver >> 14) & 0x3FF00) + 0x30000) | ((ver >> 16) & 0x3F) if ver & 0xFFFF0000 else ver << 8
+    ntex = (flags >> 16) & 0xFF or (2 if flags & 0x80 else 1 if flags & 0x04 else 0)
+    if nm != 1:
+        return None, f"{nm} morph targets"
+    if lib < 0x34000:
+        return None, f"library {lib:#x} carries surface properties"
+    if ntex > 1 or gv["uv2"]:
+        return None, "two UV sets"
+    if gv["pidx"] is None:
+        return None, "no positions"
+    if gv["verts"]:
+        for k, (name, want) in enumerate((("nrm", flags & 0x10), ("col", flags & 0x08),
+                                          ("uv", ntex)), 1):
+            if bool(want) != (gv["verts"][0][k] is not None):
+                return None, f"flags {flags:#x} disagree with attribute {name}"
+    nmesh, = struct.unpack_from("<I", bm[2], 4)
+    mats = [struct.unpack_from("<I", bm[2], 16 + 8 * k)[0] for k in range(nmesh)]
+
+    keys = [(p, gv["mtx"][k] if gv["mtx"] else 0, v)
+            for k, (p, v) in enumerate(zip(gv["pidx"], gv["verts"]))]
+    order = sorted(dict.fromkeys(keys), key=lambda key: key[0])   # stable: first seen
+    if len(order) > 0xFFFF:
+        return None, f"{len(order)} vertices"
+    at = {key: i for i, key in enumerate(order)}
+    vi = [at[key] for key in keys]
+
+    tris, meshes = [], []
+    for strips, mat in zip(gv["strips"], mats):
+        us = [[vi[i] for i in s] for s in strips]
+        for u in us:
+            for k in range(len(u) - 2):
+                a, b, c = u[k:k + 3]
+                if a == b or b == c or a == c:
+                    continue
+                tris.append((b, a, c, mat) if k % 2 else (a, b, c, mat))
+        meshes.append((mat, _join_strips(us)))
+
+    verts = [v for _p, _m, v in order]
+    body = [struct.pack("<IIII", flags, len(tris), len(verts), 1)]
+    if flags & 0x08:
+        body += [struct.pack("4B", *v[2]) for v in verts]
+    if ntex:
+        body += [struct.pack("<2f", *v[3]) for v in verts]
+    body += [struct.pack("<4H", b, a, mat, c) for a, b, c, mat in tris]
+    body.append(st[2][16:32] + struct.pack("<II", 1, 1 if flags & 0x10 else 0))
+    body += [struct.pack("<3f", *v[0]) for v in verts]
+    if flags & 0x10:
+        body += [struct.pack("<3f", *v[1]) for v in verts]
+    binmesh = [struct.pack("<III", 1, len(meshes), sum(len(ix) for _m, ix in meshes))]
+    binmesh += [struct.pack(f"<II{len(ix)}I", len(ix), mat, *ix) for mat, ix in meshes]
+
+    new_ext = []
+    for n in ext[2]:
+        if n[0] == RW_NATIVE_DATA_PLG:
+            continue
+        if n[0] == RW_PLATFORM_050E:
+            n = [n[0], n[1], b"".join(binmesh)]
+        elif n[0] == RW_SKIN_PLG:
+            skin, why = _generic_skin(n[2], _npos, order)
+            if skin is None:
+                return None, "skin: " + why
+            n = [n[0], n[1], skin]
+        new_ext.append(n)
+    return [node[0], node[1], [[RW_STRUCT, st[1], b"".join(body)] if n is st
+                               else [RW_EXTENSION, ext[1], new_ext] if n is ext else n
+                               for n in kids]], None
+
+
+def reencode_clump(buf):
+    """(the payload with every native Geometry rebuilt generic, None), or (None,
+    reason) when any one of them is refused - an asset is converted whole or not
+    at all. Everything else is written back as the mod has it, but for the one
+    platform rule of F52: an atomic carrying MatEffects has Right-To-Render extra 2
+    in retail (202 of 202) and in the mod's own generic models (69 of 69), where
+    the native export wrote 1."""
+    nodes = rw_tree(buf)
+    why = []
+
+    def walk(ns):
+        for n in ns:
+            if n[0] == RW_GEOMETRY:
+                new, w = reencode_geometry(n)
+                if w:
+                    why.append(w)
+                    return
+                n[2] = new[2]
+            elif isinstance(n[2], list):
+                walk(n[2])
+            if n[0] == RW_ATOMIC:
+                ext = _child(n[2], RW_EXTENSION)
+                rtr = _child(ext[2], RW_RIGHT_TO_RENDER) if ext else None
+                if rtr and _child(ext[2], RW_MATFX_PLG) and len(rtr[2]) >= 8:
+                    rtr[2] = rtr[2][:4] + struct.pack("<I", 2) + rtr[2][8:]
+
+    walk(nodes)
+    if why:
+        return None, why[0]
+    return rw_pack(nodes), None
+
+
+def is_native_payload(buf):
+    return bool(buf) and any(t == RW_NATIVE_DATA_PLG for _d, t, _l, _o, _p in rw_sections(buf))
+
+
+# Section verdicts the re-encode is allowed to change (F52), and nothing else.
+GEOM_GONE_OK = {("only in mod", "Clump/GeomList/Geometry/Ext/NativeData"),
+                ("atomic skin type (mod vs retail)", "1 vs 2 (MatEffects)")}
+GEOM_NEW_OK = {("atomic skin type (mod vs retail)", "2 vs 2 (MatEffects)")}
+
+
+def geom_transcode_verb(recs, args):
+    """Phase 3 item 1.3 verb: `geom --emit DIR` writes the re-encoded payloads,
+    `--oracle` checks them; plain `geom` stays the read-only measurement.
+
+    Every MODL and `JSP ` entry carrying NativeData is re-encoded by reencode_clump,
+    keyed by assetID. The oracle has two answer keys, as the texture and sound
+    transcodes did:
+      - the source: every geometry decoded back must carry the source's values
+        (geometry_diff == []), its skin the source's bones and weights (skin_diff),
+        and the header the stub declares - flags less the native bit, one morph
+        target, the sphere; numTriangles may fall short by zero-area triangles only
+        (F46), which the retail check then accounts for.
+      - the retail twin: every twinned geometry must read against retail exactly as
+        its source did (an edit stays an edit, an exact one stays exact), with
+        retail's header and winding; the sections may change only as F52 says.
+    Byte equality with retail is reported, not required: retail's strips and vertex
+    order are its own stripification (F55), not the GC display lists'.
+
+    index.tsv is the driver's (`mod_rel, asset_id, payload`); refused.tsv lists the
+    assets that keep their native bytes.
+    """
+    if not os.path.isdir(MOD_ROOT) or not os.path.isdir(GAME_ROOT):
+        print("geom: an input tree is missing; see GAME_ROOT/MOD_ROOT", file=sys.stderr)
+        return 2
+    emit = os.path.abspath(args.emit) if args.emit else None
+
+    def read(root, rel):
+        with open(os.path.join(root, rel), "rb") as fh:
+            data = fh.read()
+        err = check_scan(data, rel, parse_entries(data))
+        if err:
+            raise ValueError(err)
+        return data
+
+    retail_cache = {}
+
+    def retail(rel):
+        if rel not in retail_cache:
+            d = read(GAME_ROOT, rel)
+            retail_cache[rel] = [(f"{e['type']}:{e['name']}", payload(d, e["off"], e["size"]))
+                                 for e in parse_ahdr(d) if e["type"] in ("MODL", "JSP ")]
+        return retail_cache[rel]
+
+    def is_clump(buf):
+        return bool(buf) and jsp_shape(buf)[0] in ("jsp-clump", "jsp-clump-native")
+
+    occ, refused, src, twin = Counter(), Counter(), Counter(), Counter()
+    index, refusals, problems = [], [], []
+
+    def check_source(label, sbuf, nbuf):
+        """The source answer key, geometry by geometry, for one re-encoded asset."""
+        for i, (sg, ng) in enumerate(zip(geometry_list(sbuf), geometry_list(nbuf))):
+            if sg["native"] is None:
+                continue
+            s, _w = gc_native_vertices(sbuf, sg)
+            n, why = rw_generic_vertices(nbuf, ng)
+            if n is None:
+                src["output does not decode"] += 1
+                problems.append(f"{label} geometry {i}: output does not decode: {why}")
+                continue
+            ok = not geometry_diff(n, s)
+            src["values equal" if ok else "VALUES DIFFER"] += 1
+            if not ok:
+                problems.append(f"{label} geometry {i}: {geometry_diff(n, s)} vs its source")
+            flags, nt, _nv, nm = struct.unpack_from("<IIII", sbuf, sg["struct"] + 12)
+            h = rw_geometry_header(nbuf, ng)
+            ok = (h[0], h[2], h[3][:16]) == (flags & ~RW_NATIVE_GEOMETRY, nm,
+                                            sbuf[sg["struct"] + 28:sg["struct"] + 44])
+            src["header = stub" if ok else "HEADER != STUB"] += 1
+            if not ok:
+                problems.append(f"{label} geometry {i}: header differs from its stub")
+            src["numTriangles = stub" if h[1] == nt else
+                "numTriangles short of stub" if h[1] < nt else "NUMTRIANGLES OVER STUB"] += 1
+            gk, _x = gc_skin(skin_body(sbuf, i), stub_vertices(sbuf, i))
+            if gk is not None:
+                nk, why = rw_skin(skin_body(nbuf, i), stub_vertices(nbuf, i))
+                d = skin_diff(gk, s, nk, n) if nk else [f"output skin: {why}"]
+                src["skin equal" if not d else "SKIN DIFFERS"] += 1
+                if d:
+                    problems.append(f"{label} geometry {i}: skin {d} vs its source")
+        if is_native_payload(nbuf):
+            src["NATIVEDATA LEFT"] += 1
+            problems.append(f"{label}: NativeData left")
+
+    def check_twin(fam, label, spairs, rbuf, sections):
+        """The retail answer key for one unit: spairs = [(source, output)] parts."""
+        sg = [(b, g) for b, _n in spairs for g in geometry_list(b)]
+        ng = [(b, g) for _s, b in spairs for g in geometry_list(b)]
+        rg = geometry_list(rbuf)
+        if len(ng) != len(rg):
+            twin[f"{fam} geometry count differs (not judged)"] += 1
+            return
+        for i, ((sb, s1), (nb, n1), r1) in enumerate(zip(sg, ng, rg)):
+            s, _w = geometry_vertices(sb, s1)
+            n, _x = geometry_vertices(nb, n1)
+            r, _y = geometry_vertices(rbuf, r1)
+            if not (s and n and r):
+                twin[f"{fam} geometry not decoded"] += 1
+                continue
+            ds, dn = geometry_diff(s, r), geometry_diff(n, r)
+            if ds != dn:
+                twin[f"{fam} GEOMETRY VERDICT CHANGED"] += 1
+                problems.append(f"{label} geometry {i}: vs retail {dn}, its source {ds}")
+                continue
+            twin[f"{fam} geometry {'exact' if not dn else 'differs as its source'}"] += 1
+            if dn:
+                continue
+            hn, hr = rw_geometry_header(nb, n1), rw_geometry_header(rbuf, r1)
+            what = [k for k, a, b in (("flags", hn[0], hr[0]), ("numTriangles", hn[1], hr[1]),
+                                      ("morphs", hn[2], hr[2]), ("sphere", hn[3][:16], hr[3][:16]),
+                                      ("has words", hn[3][16:], hr[3][16:])) if a != b]
+            twin[f"{fam} header " + ("= retail" if not what else "!= retail: " + ",".join(what))] += 1
+            if solid_windings(n["tris"]) == solid_windings(r["tris"]):
+                twin[f"{fam} winding = retail"] += 1
+            else:
+                twin[f"{fam} WINDING != RETAIL"] += 1
+                problems.append(f"{label} geometry {i}: winding differs from retail")
+            ns, rs = nb[n1["struct"]:], rbuf[r1["struct"]:]
+            nln, rln = struct.unpack_from("<I", ns, 4)[0], struct.unpack_from("<I", rs, 4)[0]
+            twin[f"{fam} Struct byte-identical to retail"] += ns[12:12 + nln] == rs[12:12 + rln]
+        before, after = sections([s for s, _n in spairs]), sections([n for _s, n in spairs])
+        gone, came = set((before - after).elements()), set((after - before).elements())
+        if gone <= GEOM_GONE_OK and came <= GEOM_NEW_OK:
+            twin[f"{fam} sections: only the F52 changes"] += 1
+        else:
+            twin[f"{fam} SECTIONS CHANGED"] += 1
+            problems.append(f"{label}: sections gone {sorted(gone - GEOM_GONE_OK)}, "
+                            f"new {sorted(came - GEOM_NEW_OK)}")
+        if len(spairs) == 1:
+            twin[f"{fam} payload byte-identical to retail"] += spairs[0][1] == rbuf
+
+    def modl_secs(rbuf):
+        def f(bufs):
+            d = [(None, *geometry_vertices(bufs[0], g)) for g in geometry_list(bufs[0])]
+            r = [(None, *geometry_vertices(rbuf, g)) for g in geometry_list(rbuf)]
+            return Counter(modl_sections(bufs[0], rbuf, d, r))
+        return f
+
+    def jsp_secs(rbuf):
+        return lambda bufs: Counter(jsp_sections(bufs, rbuf))
+
+    base_of = base_index(recs)
+    try:
+        for rec in sorted((r for r in recs.values() if r["tree"] == "mod" and is_valid(r)),
+                          key=lambda r: r["rel"]):
+            rel = rec["rel"]
+            data = read(MOD_ROOT, rel)
+            groups, first_name, native_stems = defaultdict(list), {}, set()
+            for e in parse_ahdr(data):
+                t, n = e["type"], e["name"]
+                if t not in ("MODL", "JSP "):
+                    continue
+                buf = payload(data, e["off"], e["size"])
+                native = is_native_payload(buf)
+                new = None
+                if native:
+                    occ[t.strip()] += 1
+                    new, why = reencode_clump(buf)
+                    label = f"{rel}::{t.strip()}:{n} ({e['id']})"
+                    if new is None:
+                        refused[f"{t.strip()}: {why}"] += 1
+                        refusals.append((rel, str(e["id"]), why))
+                    else:
+                        if args.oracle:
+                            check_source(label, buf, new)
+                        if emit:
+                            sub = os.path.join(emit, rel.replace("/", os.sep))
+                            os.makedirs(sub, exist_ok=True)
+                            fn = f"{e['id']}.bin"
+                            with open(os.path.join(sub, fn), "wb") as fh:
+                                fh.write(new)
+                            index.append((rel, str(e["id"]), sub[len(emit) + 1:] + os.sep + fn))
+                if not args.oracle:
+                    continue
+                if t == "JSP ":
+                    if is_clump(buf):
+                        stem = jsp_stem(n)
+                        groups[stem].append((buf, new if new is not None else buf))
+                        first_name.setdefault(stem, n)
+                        if native:
+                            native_stems.add(stem)
+                    continue
+                if new is None:
+                    continue
+                rr = twin_rel(rel, base_of.get(f"MODL:{n}"))
+                rbuf = next((b for p, b in retail(rr) if p == f"MODL:{n}"), None) if rr else None
+                if rbuf is None:
+                    twin["MODL no twin"] += 1
+                    continue
+                check_twin("MODL", label, [(buf, new)], rbuf, modl_secs(rbuf))
+            if not args.oracle:
+                continue
+            groups = {k: v for k, v in groups.items() if k in native_stems
+                      and all(n is not s or not is_native_payload(s) for s, n in v)}
+            if groups and os.path.exists(os.path.join(GAME_ROOT, rel)):
+                for key, rbuf in retail(rel):
+                    t, n = key.split(":", 1)
+                    if t == "JSP " and is_clump(rbuf) and jsp_stem(n) in groups:
+                        check_twin("JSP", f"{rel}::{n}", groups.pop(jsp_stem(n)), rbuf,
+                                   jsp_secs(rbuf))
+            for stem, spairs in sorted(groups.items()):
+                pair = f"JSP :{first_name[stem]}"
+                rr = twin_rel(rel, base_of.get(pair))
+                rbuf = next((b for p, b in retail(rr) if p == pair and is_clump(b)),
+                            None) if rr else None
+                if rbuf is None:
+                    twin["JSP stem no twin"] += 1
+                    continue
+                check_twin("JSP", f"{rel}::{stem} @ {rr}", spairs, rbuf, jsp_secs(rbuf))
+    except ValueError as ex:
+        print(f"geom: {ex}", file=sys.stderr)
+        return 2
+
+    total = sum(occ.values())
+    print(f"geom: {total} native occurrences (MODL {occ['MODL']}, JSP {occ['JSP']}), "
+          f"{total - sum(refused.values())} re-encoded, {sum(refused.values())} refused")
+    for k, c in refused.most_common():
+        print(f"  ! {k:60s} {c:>6}")
+    if args.oracle:
+        for title, tally in (("source (output decoded vs the mod's own bytes)", src),
+                             ("retail twin", twin)):
+            print(f"\noracle, {title}:")
+            for k, c in sorted(tally.items()):
+                print(f"   {k:56s} {c:>6}")
+        print("NOTE: numTriangles short of the stub = zero-area triangles the strips do "
+              "not carry (F46); retail's strips are its own (F55).")
+        for p in problems[:40]:
+            print(f"  ! {p}")
+        if len(problems) > 40:
+            print(f"  ! ... {len(problems) - 40} more")
+    if emit:
+        os.makedirs(emit, exist_ok=True)
+        with open(os.path.join(emit, "index.tsv"), "w", encoding="utf-8") as fh:
+            fh.write("mod_rel\tasset_id\tpayload\n")
+            for row in index:
+                fh.write("\t".join(row) + "\n")
+        with open(os.path.join(emit, "refused.tsv"), "w", encoding="utf-8") as fh:
+            fh.write("mod_rel\tasset_id\treason\n")
+            for row in refusals:
+                fh.write("\t".join(row) + "\n")
+        print(f"\nemit: {emit} ({len(index)} payloads + index.tsv, refused.tsv)")
+    return 1 if problems else 0
 
 
 # --------------------------------------------------- RWTX transcode (Phase 3.1)
@@ -4118,6 +4653,8 @@ def selftest():
         ({"rwtx_dir": "d", "residue_only": True}, False),  # records it, never passed it
         ({"sound_dir": "d"}, True),                        # sound substituted
         ({"sound_dir": "d", "residue_only": True}, False),
+        ({"geom_dir": "d"}, True),                         # geometry substituted
+        ({"geom_dir": "d", "residue_only": True}, False),
     ]
     wrong = [(r, want) for r, want in era_cases if convert_log_era(r) != want]
     print(f"  [{'ok' if not wrong else 'FAIL'}] convert-log era predicate: "
@@ -4439,6 +4976,117 @@ def selftest():
           f"nudged in part 1 reads {nudged} differing (want 1)")
     bad += 0 if ok else 1
 
+    # Phase 3 item 1.3, the re-encoder. Its section tree must give back every byte
+    # it reads before any change to it can be trusted: what it does not rebuild is
+    # passed through by this path.
+    trees = [_b101_modl(MOD_ROOT, "newscaster_bind.dff"),
+             _b101_modl(MOD_ROOT, "king_neptune_bind.dff")] + parts
+    got = [rw_pack(rw_tree(b)) == b for b in trees]
+    ok = len(got) == 5 and all(got)
+    print(f"  [{'ok' if ok else 'FAIL'}] RW section tree round trip: {sum(got)} of "
+          f"{len(got)} payloads byte-identical (want 5 of 5: 2 MODL, 3 JSP parts)")
+    bad += 0 if ok else 1
+
+    # The re-encoded newscaster against both answer keys: its own source (the values
+    # must survive) and retail (header, sphere and winding, which the set comparison
+    # of geometry_diff cannot see - a flipped strip parity would pass it).
+    mb, rb = _b101_modl(MOD_ROOT, "newscaster_bind.dff"), _b101_modl(GAME_ROOT, "newscaster_bind.dff")
+    new, why = reencode_clump(mb)
+    got = []
+    if new is not None:
+        for sg, ng, rg in zip(geometry_list(mb), geometry_list(new), geometry_list(rb)):
+            s, _w = gc_native_vertices(mb, sg)
+            n, nwhy = rw_generic_vertices(new, ng)
+            r, _x = rw_generic_vertices(rb, rg)
+            got.append(nwhy or (geometry_diff(n, s), geometry_diff(n, r),
+                                rw_geometry_header(new, ng) == rw_geometry_header(rb, rg),
+                                solid_windings(n["tris"]) == solid_windings(r["tris"])))
+        native_left = any(t == RW_NATIVE_DATA_PLG for _d, t, _l, _o, _p in rw_sections(new))
+    ok = new is not None and got == [([], [], True, True)] * 2 and not native_left
+    print(f"  [{'ok' if ok else 'FAIL'}] re-encode, newscaster_bind: {why or got} - want per "
+          f"geometry ([] vs source, [] vs retail, header == retail, winding == retail), "
+          f"no NativeData left")
+    bad += 0 if ok else 1
+
+    # The skin, re-encoded per vertex (F49-F50), read back as a generic skin and set
+    # against its own GameCube source through skin_diff - the same test that found
+    # every twinned native skin equal to retail's, so passing it here is equality
+    # with retail by the same measure.
+    for name, want in (("king_neptune_bind.dff", [[]]), ("newscaster_bind.dff", [[], []])):
+        mb = _b101_modl(MOD_ROOT, name)
+        new, why = reencode_clump(mb)
+        got, nudged = [], None
+        for i, (sg, ng) in enumerate(zip(geometry_list(mb), geometry_list(new or b""))):
+            gk, _w = gc_skin(skin_body(mb, i), stub_vertices(mb, i))
+            s, _x = gc_native_vertices(mb, sg)
+            nk, nwhy = rw_skin(skin_body(new, i), stub_vertices(new, i))
+            n, _y = rw_generic_vertices(new, ng)
+            got.append(nwhy or skin_diff(gk, s, nk, n))
+            if nk and gk["mw"] > 1 and nudged is None:
+                w = list(nk["w"])
+                w[0] = (w[0][1], w[0][0]) + w[0][2:] if w[0][0] != w[0][1] else (1.0, 0, 0, 0)
+                nudged = skin_diff(gk, s, dict(nk, w=w), n)
+        ok = got == want and (nudged == ["vertex"] if name.startswith("king") else True)
+        print(f"  [{'ok' if ok else 'FAIL'}] re-encoded skin, {name}: {why or got} vs its "
+              f"source (want {want})" + (f"; one weight swapped reads {nudged} (want "
+                                         f"['vertex'])" if name.startswith("king") else ""))
+        bad += 0 if ok else 1
+
+    # The whole payload, section by section, against retail: the re-encode may change
+    # only what F52 says it must - NativeData gone, Right-To-Render 2 under MatEffects
+    # - and every other verdict must read as it did for the source.
+    def _modl(root, rel, name):
+        with open(os.path.join(root, *rel.split("/")), "rb") as fh:
+            d = fh.read()
+        return next((payload(d, off, size) for t, n, off, size in parse_entries(d)
+                     if t == "MODL" and n == name), None) or b""
+
+    mb = _modl(MOD_ROOT, "b1/b103.HOP", "robot_chuck_bind.dff")
+    rb = _modl(GAME_ROOT, "b2/b201.HOP", "robot_chuck_bind.dff")   # its twin_rel
+    new, why = reencode_clump(mb)
+
+    def _secs(buf):
+        d = [(None, *geometry_vertices(buf, g)) for g in geometry_list(buf)]
+        r = [(None, *geometry_vertices(rb, g)) for g in geometry_list(rb)]
+        return Counter(modl_sections(buf, rb, d, r))
+
+    before, after = _secs(mb), (_secs(new) if new else Counter())
+    gone, came = sorted((before - after).elements()), sorted((after - before).elements())
+    rtr = ("atomic skin type (mod vs retail)", "2 vs 2 (MatEffects)")
+    ok = (new is not None and after[rtr] >= 1 and set(came) == {rtr}
+          and set(gone) == {("atomic skin type (mod vs retail)", "1 vs 2 (MatEffects)"),
+                            ("only in mod", "Clump/GeomList/Geometry/Ext/NativeData")}
+          and after[("skin", "matches retail")] == before[("skin", "matches retail")] >= 1)
+    print(f"  [{'ok' if ok else 'FAIL'}] re-encoded sections, robot_chuck_bind vs retail: "
+          f"{why or ''}gone {sorted(set(gone))}, new {sorted(set(came))} - want only NativeData "
+          f"gone and Right-To-Render 1 -> 2 under MatEffects; skin still matches retail")
+    bad += 0 if ok else 1
+
+    # A level: the stem's three clump parts, each its own asset, re-encoded and set
+    # against retail's one clump - geometry by geometry (values, header, winding) and
+    # section by section, where only NativeData may leave (F53-F54).
+    news = [reencode_clump(p) for p in parts]
+    whys = [w for _n, w in news if w]
+    newp = [n for n, _w in news if n]
+    geo = Counter()
+    if len(newp) == 3:
+        ng = [(b, g) for b in newp for g in geometry_list(b)]
+        for (b, g), rg in zip(ng, geometry_list(rclump)):
+            n, nwhy = rw_generic_vertices(b, g)
+            r, _x = rw_generic_vertices(rclump, rg)
+            geo[nwhy or (not geometry_diff(n, r)
+                         and rw_geometry_header(b, g) == rw_geometry_header(rclump, rg)
+                         and solid_windings(n["tris"]) == solid_windings(r["tris"]))] += 1
+    before = Counter(jsp_sections(parts, rclump)) if len(parts) == 3 else Counter()
+    after = Counter(jsp_sections(newp, rclump)) if len(newp) == 3 else Counter()
+    gone, came = set((before - after).elements()), set((after - before).elements())
+    ok = (not whys and geo == Counter({True: 296}) and not came
+          and gone == {("only in mod", "Clump/GeomList/Geometry/Ext/NativeData")})
+    print(f"  [{'ok' if ok else 'FAIL'}] re-encoded level, hb01_hub_all_ext: {whys or ''}"
+          f"geometries equal to retail (values, header, winding) {dict(geo)} (want 296); "
+          f"sections gone {sorted(gone)}, new {sorted(came)} - want only NativeData gone")
+    bad += 0 if ok else 1
+
     print("\nSELFTEST " + ("OK" if not bad else f"FAILED ({bad})"))
     return 1 if bad else 0
 
@@ -4470,6 +5118,7 @@ def verify(recs):
       sound     every SNDI is retail's xbox-table dialect (a gc-table is an un-swept
                 output), and every SND/SNDS payload the table describes is exactly
                 the dataSize its row declares.
+      geometry  no MODL or clump JSP still carries NativeDataPLG (0x0510).
 
     It also declares, without failing, every convertible-type asset whose output
     bytes are still the GameCube source's: the driver's passthroughs and the
@@ -4563,6 +5212,13 @@ def verify(recs):
         if size_bad:
             problems.append(f"{size_bad} sound payloads differ from their row's dataSize")
 
+        # Geometry: no MODL or clump JSP may still carry GameCube native geometry -
+        # an output of an un-swept run, or a re-encode the driver silently dropped.
+        native = sum(1 for e in oe if e["type"] in ("MODL", "JSP ")
+                     and is_native_payload(data[e["off"]:e["off"] + e["size"]]))
+        if native:
+            problems.append(f"{native} MODL/JSP still carry native geometry (un-swept)")
+
         if problems:
             bad.append(rel)
             print(f"  ! {rel}: " + "; ".join(problems))
@@ -4621,15 +5277,15 @@ def main():
                     help="compare | classify | sound | jsp | geom: write the per-row detail "
                          "to PATH (nothing is written without it)")
     ap.add_argument("--emit", metavar="DIR",
-                    help="rwtx | sound: write the transcoded payloads and an index.tsv "
-                         "to DIR for the driver's --rwtx / --sound (nothing is "
-                         "written without it)")
+                    help="rwtx | sound | geom: write the transcoded payloads and an "
+                         "index.tsv to DIR for the driver's --rwtx / --sound / --geom "
+                         "(nothing is written without it)")
     ap.add_argument("--converted", action="store_true",
                     help="compare: set every asset IP converted in out/ against its "
                          "retail twin (Phase 1/2's semantic check; read-only)")
     ap.add_argument("--oracle", action="store_true",
-                    help="rwtx | sound: decode every transcode and its retail twin and "
-                         "report the error per target (read-only, slow)")
+                    help="rwtx | sound | geom: decode every transcode and its retail "
+                         "twin and report the error per target (read-only, slow)")
     ap.add_argument("--rwtx", metavar="DIR",
                     help="convert: substitute the transcoded payloads emitted to "
                          "DIR (python hport.py rwtx --emit DIR). Its index.tsv is "
@@ -4637,6 +5293,9 @@ def main():
     ap.add_argument("--sound", metavar="DIR",
                     help="convert: substitute the sound transcodes emitted to DIR "
                          "(python hport.py sound --emit DIR); resume-keyed like --rwtx")
+    ap.add_argument("--geom", metavar="DIR",
+                    help="convert: substitute the re-encoded geometry emitted to DIR "
+                         "(python hport.py geom --emit DIR); resume-keyed like --rwtx")
     args = ap.parse_args()
 
     if args.selftest:
@@ -4662,7 +5321,8 @@ def main():
         "sound": lambda: (sound_transcode_verb if args.emit or args.oracle
                           else sound_verb)(recs, args),
         "jsp": lambda: jsp_verb(recs, args),
-        "geom": lambda: geom_verb(recs, args),
+        "geom": lambda: (geom_transcode_verb if args.emit or args.oracle
+                         else geom_verb)(recs, args),
         "report": lambda: view_report(recs) or 0,
         "residual": lambda: view_residual(recs) or 0,
     }
