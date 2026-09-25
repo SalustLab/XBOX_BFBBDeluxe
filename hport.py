@@ -7044,7 +7044,7 @@ def selftest():
     got = xbe_patch(raw)
     diff = [i for i in range(len(raw)) if raw[i] != got[i]] if len(got) == len(raw) else None
     cave = [i for i in range(0xA24, 0x1000) if got[i]]
-    want = [0x108, 0x109, *cave, *range(0x91A9, 0x91B0), *range(0x3744B, 0x37451),
+    want = [0x108, 0x109, *cave, *range(0x8B47, 0x8B5F), *range(0x91A9, 0x91B0), *range(0x3744B, 0x37451),
             0x10674D, *range(0x10674F, 0x106754), 0x1067A6, *range(0x1067A8, 0x1067AD), 0x1A747A]
     ok = (diff == sorted(want) and (raw[0x1A747A], got[0x1A747A]) == (0x7D, 0xEB)
           and got[0x10674D:0x106754] == got[0x1067A6:0x1067AD] == bytes.fromhex("8b009090909090"))
@@ -7054,7 +7054,7 @@ def selftest():
     except ValueError:
         pass
     print(f"  [{'ok' if ok else 'FAIL'}] xbe patch: {len(diff or ())} bytes - media check 7D -> EB, "
-          f"zUIFont SetText/Visible fld+_ftol2 -> mov, the GivePowerUp cave; a patched xbe "
+          f"zUIFont SetText/Visible fld+_ftol2 -> mov, the GivePowerUp cave, the sound-mode set; a patched xbe "
           f"refuses a second patch")
     bad += 0 if ok else 1
     # F73: both GivePowerUp stores (the player's callback and 0x18D40's) call the cave, which
@@ -7074,6 +7074,13 @@ def selftest():
     print(f"  [{'ok' if ok else 'FAIL'}] xbe GivePowerUp cave: {len(table)} GameCube pokes as their "
           f"Xbox writes ({len({p[0] for p in XBE_POKES})} indices), the rest ignored; headers "
           f"{soh:#x} B")
+    bad += 0 if ok else 1
+    # F74: ZDSP_doCommand's jump table sends SNDMOD_SET (5) to the case patched and
+    # SNDMOD_GET (4) to the case it ends in; the patched case stores *indata as the GameCube.
+    ok = (struct.unpack_from("<2I", raw, 0x18C8C - 0x10000 + 16) == (0x18B37, 0x18B47)
+          and got[0x8B47:0x8B53] == bytes.fromhex("8b0683f8017705a3a88e3500"))
+    print(f"  [{'ok' if ok else 'FAIL'}] xbe sound mode: SNDMOD_SET stores gSnd.stereo (0 or 1), "
+          f"as the GameCube's iSndStereo - the mod's Checkpoint Challenge state")
     bad += 0 if ok else 1
     # F71: the Xbox resolves no {i:name} include defined only in font.HIP, so `text --emit`
     # writes those includes out inline. Its writer is IP's AssetTEXT, byte for byte.
@@ -7471,6 +7478,12 @@ XBE_PATCHES = (
     ("zUIFont SetText text id", "8b44241c85c07449d900e8c36e0a00", "8b44241c85c074498b009090909090"),
     ("GivePowerUp store", "d902e8c8441a005ec680fd472a0001", "d902e8c8441a005ee88278ffff9090"),
     ("player GivePowerUp store", "d906e8256217008898fd472a00", "d906e825621700e8e095fcff90"),
+    # F74: ZDSP_doCommand's SNDMOD_SET (the MonoSound/StereoSound events) only reports
+    # gSnd.stereo - the Xbox dropped iSndStereo, its sound mode being the dashboard's. The mod
+    # keeps Checkpoint Challenge in it ("Sound mode" == 0), so store *indata when it is 0 or 1
+    # as the GameCube does, then report it through SNDMOD_GET's case (0x18B37).
+    ("sound mode set", "85ff0f84340100008b15a88e350089175fb8010000005ec3",
+     "8b0683f8017705a3a88e350085ff74e8ebdecccccccccccc"),
 )
 
 # F73: the mod pokes memory through GivePowerUp - an index past PowerUp[2] lands at a fixed

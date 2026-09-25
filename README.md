@@ -238,15 +238,17 @@ video, hport muxes it and encodes the audio), and `package --xmv` ships them —
 
 **The run has begun (xemu, 2026-09-24/25).** Retail and the port both boot to their menus, the
 port's DELUXE menu drawn right; textures, models, the mod's new content and sound outside
-cutscenes play. Five things only a boot could show, all fixed in the pipeline: the xbe's XAPI
+cutscenes play. Six things only a boot could show, all fixed in the pipeline: the xbe's XAPI
 media check sent every xiso to the dashboard (F69, one byte); the Xbox's `zUIFont` reads a
 `SetText` id as a float's value, blanking all 807 of the mod's (F70, 12 bytes of the xbe); the
 Xbox resolves no text include only `font.HIP` defines (F71, `text --emit`, 312 TEXTs inlined);
 and the cutscene sound paused on the mod's 0.65 s chunk grid (F72, every CSN with sound re-cut on
 retail's 0.8359 s — `cin_fodder` now plays perfectly); and Start Game froze with the secret Game
 Options set, because the mod pokes GameCube addresses through `GivePowerUp` and they fault on the
-Xbox (F73: an xbe cave writes each poke's Xbox counterpart, and the options apply). The package
-is 278 files, 2.447 GiB.
+Xbox (F73: an xbe cave writes each poke's Xbox counterpart, and the options apply); and
+Checkpoint Challenge never turned on, because the mod keeps it in the sound mode, which the Xbox
+build never sets (F74: the dispatcher's set restored, 24 bytes). The package is 278 files,
+2.447 GiB.
 
 ## Layout
 
