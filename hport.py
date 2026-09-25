@@ -7043,8 +7043,10 @@ def selftest():
         raw = fh.read()
     got = xbe_patch(raw)
     diff = [i for i in range(len(raw)) if raw[i] != got[i]] if len(got) == len(raw) else None
-    want = [0x10674D, *range(0x10674F, 0x106754), 0x1067A6, *range(0x1067A8, 0x1067AD), 0x1A747A]
-    ok = (diff == want and (raw[0x1A747A], got[0x1A747A]) == (0x7D, 0xEB)
+    cave = [i for i in range(0xA24, 0x1000) if got[i]]
+    want = [0x108, 0x109, *cave, *range(0x91A9, 0x91B0), *range(0x3744B, 0x37451),
+            0x10674D, *range(0x10674F, 0x106754), 0x1067A6, *range(0x1067A8, 0x1067AD), 0x1A747A]
+    ok = (diff == sorted(want) and (raw[0x1A747A], got[0x1A747A]) == (0x7D, 0xEB)
           and got[0x10674D:0x106754] == got[0x1067A6:0x1067AD] == bytes.fromhex("8b009090909090"))
     try:
         xbe_patch(got)
@@ -7052,7 +7054,26 @@ def selftest():
     except ValueError:
         pass
     print(f"  [{'ok' if ok else 'FAIL'}] xbe patch: {len(diff or ())} bytes - media check 7D -> EB, "
-          f"zUIFont SetText/Visible fld+_ftol2 -> mov; a patched xbe refuses a second patch")
+          f"zUIFont SetText/Visible fld+_ftol2 -> mov, the GivePowerUp cave; a patched xbe "
+          f"refuses a second patch")
+    bad += 0 if ok else 1
+    # F73: both GivePowerUp stores (the player's callback and 0x18D40's) call the cave, which
+    # the loader maps (SizeOfHeaders covers it); its table is XBE_POKES, and every .text byte
+    # it writes held what the GameCube counterpart was measured against.
+    soh, = struct.unpack_from("<I", got, 0x108)
+    calls = [(0x191A9, 2), (0x4744B, 1)]            # (VA of the store, nops after the call)
+    table = [struct.unpack_from("<iII", got, a) for a in range(XBE_CAVE_TABLE - 0x10000, 0x1000, 12)]
+    table = table[:[va for _i, va, _b in table].index(0)]
+    ok = (all(got[va - 0x10000] == 0xE8 and got[va - 0x10000 + 5:va - 0x10000 + 5 + n] == b"\x90" * n
+              and va + 5 + struct.unpack_from("<i", got, va - 0x10000 + 1)[0] == 0x10000 + XBE_CAVE_AT
+              for va, n in calls)
+          and soh >= XBE_CAVE_TABLE - 0x10000 + 12 * len(table) + 12
+          and got[XBE_CAVE_AT:XBE_CAVE_AT + len(XBE_CAVE)] == XBE_CAVE
+          and table == [(i, va, new) for i, va, _old, new, _w in XBE_POKES]
+          and all(old is None or raw[va - 0x10000] == old for _i, va, old, _n, _w in XBE_POKES))
+    print(f"  [{'ok' if ok else 'FAIL'}] xbe GivePowerUp cave: {len(table)} GameCube pokes as their "
+          f"Xbox writes ({len({p[0] for p in XBE_POKES})} indices), the rest ignored; headers "
+          f"{soh:#x} B")
     bad += 0 if ok else 1
     # F71: the Xbox resolves no {i:name} include defined only in font.HIP, so `text --emit`
     # writes those includes out inline. Its writer is IP's AssetTEXT, byte for byte.
@@ -7156,6 +7177,8 @@ def verify(recs):
                 cutscenes it lists (of those it holds - three list another archive's).
       text      no TEXT includes a TEXT only font.HIP defines - the Xbox resolves none
                 (F71), so the string would draw empty (an output without --text).
+      pokes     every GivePowerUp index is 0, 1, or one the xbe's cave translates or
+                deliberately ignores (F73) - any other is a write to a GameCube address.
 
     It also declares, without failing, every convertible-type asset whose output
     bytes are still the GameCube source's: the driver's passthroughs and the
@@ -7310,6 +7333,10 @@ def verify(recs):
                          for e in oe if e["type"] == "TEXT")
         if unresolved:
             problems.append(f"{unresolved} TEXT include a TEXT only font.HIP defines (no --text)")
+        known = {0, 1, *XBE_POKES_IGNORED, *(p[0] for p in XBE_POKES)}
+        pokes = Counter(i for i in give_powerup_indices(data, oe) if i not in known)
+        if pokes:
+            problems.append(f"GivePowerUp indices the xbe does not translate: {dict(pokes)}")
 
         if problems:
             bad.append(rel)
@@ -7435,11 +7462,63 @@ NOT_PACKAGED = (
 # F70: zUIFontEventCB reads the text id of Visible (3, 503) and SetText (334) as
 # `(U32)toParam[0]` - fld + _ftol2, the float's *value* - where the GameCube reads its bits;
 # `mov eax, [eax]` (+ 5 nops for the call) reads the bits, as the mod's 807 SetText expect.
+# F73: GivePowerUp's store `PowerUp[(S32)param] = 1` (unbounded, as on the GameCube) calls
+# the cave instead - in the player's event callback (0x47444, `bl` = its return value 1)
+# and in 0x18D40's, the other handler of event 0x101.
 XBE_PATCHES = (
     ("media check", "e8cafdffff85c07d", "e8cafdffff85c0eb"),
     ("zUIFont Visible text id", "85c08b7424147410d900e81c6f0a00", "85c08b74241474108b009090909090"),
     ("zUIFont SetText text id", "8b44241c85c07449d900e8c36e0a00", "8b44241c85c074498b009090909090"),
+    ("GivePowerUp store", "d902e8c8441a005ec680fd472a0001", "d902e8c8441a005ee88278ffff9090"),
+    ("player GivePowerUp store", "d906e8256217008898fd472a00", "d906e825621700e8e095fcff90"),
 )
+
+# F73: the mod pokes memory through GivePowerUp - an index past PowerUp[2] lands at a fixed
+# GameCube address: MaxHealth, cheat_mode, and three PowerPC instructions (Free Bubble Bowl
+# Aim, Floaty Bubble Spin). The same index on the Xbox lands elsewhere; the code ones fault
+# (.text is read-only under CR0.WP, or unmapped) - the freeze on Start Game. The cave writes
+# each index's Xbox counterpart instead: (GameCube index, Xbox VA, retail byte there - None in
+# .bss, the byte written, what). A big-endian field's byte k is the Xbox's byte 3-k.
+XBE_POKES = (
+    (3454, 0x2A5578, None, 0x01, "MaxHealth, low byte"),
+    (3451, 0x2A557B, None, 0x01, "MaxHealth, high byte"),
+    (4415, 0x2A593F, None, 0x01, "cheat_mode, high byte"),
+    *((-3513420, 0x2B5EF + k, b, 0x90, "Free Bubble Bowl Aim: PlayerAbsControl's x0.1 bowling")
+      for k, b in enumerate(bytes.fromhex("d80df8d52600"))),
+    (-3402700, 0x4E265, 0x74, 0x7F, "Floaty Bubble Spin: dampen_velocity zeroes y unless it "
+                                    "turns downward (je -> jg)"),
+    (-2689338, 0xCBCAF, 0x4C, 0x40, "Floaty Bubble Spin: ForceTalkOk reads CheatPlayerSwitch"),
+)
+def give_powerup_indices(data, ents, en="<"):
+    """The (S32) index of every link that sends GivePowerUp (0x101). An xBaseAsset - a payload
+    opening with its own assetID - keeps linkCount at +5 and its 32-byte links at the end:
+    receive u16, send u16, target, four params, argument, source check."""
+    out = []
+    for e in ents:
+        p = data[e["off"]:e["off"] + e["size"]]
+        if len(p) < 8 or struct.unpack_from(en + "I", p)[0] != e["id"] or p[5] * 32 > len(p) - 8:
+            continue
+        for at in range(len(p) - 32 * p[5], len(p), 32):
+            if struct.unpack_from(en + "H", p, at + 2)[0] == 0x101:
+                f, = struct.unpack_from(en + "f", p, at + 8)
+                out.append(int(f) if math.isfinite(f) else f)
+    return out
+
+
+# Sent by the mod, measured to land nowhere the port can name: the cave ignores it.
+XBE_POKES_IGNORED = {972356: "boot.HIP ScenePrepare x254 - GameCube heap 0x804AE559"}
+# The cave, in the header's zero tail (the loader maps SizeOfHeaders bytes at the base, and
+# this CPU has no NX): 0 and 1 stored as retail; else each table row (index, VA, byte) whose
+# index matches is written with CR0.WP lifted, as the GameCube's own write patches its code.
+XBE_CAVE_AT, XBE_CAVE_TABLE, XBE_HEADERS = 0xA30, 0x10A70, 0xB00
+XBE_CAVE = bytes.fromhex(
+    "83f801" "7708" "c680fd472a0001" "c3"       # cmp eax, 1; ja +8; PowerUp[eax] = 1; ret
+    "56" "be700a0100"                           # push esi; mov esi, XBE_CAVE_TABLE
+    "8b5604" "85d2" "7423" "3906" "751a"        # next: edx = va; jz done; cmp [esi], eax; jne skip
+    "8a4e08" "50" "9c" "fa" "0f20c0" "50"       # cl = byte; push eax; pushfd; cli; push cr0
+    "25fffffeff" "0f22c0" "880a"                # cr0 &= ~WP; [edx] = cl
+    "58" "0f22c0" "9d" "58"                     # cr0 back; popfd; pop eax
+    "83c60c" "ebd6" "5e" "c3")                  # skip: esi += 12; jmp next; done: pop esi; ret
 
 
 def xbe_patch(raw):
@@ -7449,12 +7528,24 @@ def xbe_patch(raw):
     nsec, table = struct.unpack_from("<II", raw, 0x11C)
     for i in range(nsec):
         o = table - base + i * 0x38
-        text_at, text_size, name_at = struct.unpack_from("<III", raw, o + 12)
+        text_va, _vsize, text_at, text_size, name_at = struct.unpack_from("<IIIII", raw, o + 4)
         if raw[name_at - base:raw.index(b"\0", name_at - base)] == b".text":
             break
     else:
         raise ValueError("xbe: no .text section")
     out = bytearray(raw)
+    # F73's cave: retail's header ends at 0xA24 and its file is zeros up to .text.
+    rows = b"".join(struct.pack("<iII", i, va, new) for i, va, _o, new, _w in XBE_POKES)
+    cave_end = XBE_CAVE_TABLE - base + len(rows) + 12
+    if struct.unpack_from("<I", raw, 0x108)[0] != 0xA24 or any(raw[0xA24:text_at]) \
+            or XBE_CAVE_AT + len(XBE_CAVE) > XBE_CAVE_TABLE - base or cave_end > XBE_HEADERS:
+        raise ValueError("xbe: the header's tail is not retail's zeros - no room for the cave")
+    for _i, va, old, _new, what in XBE_POKES:
+        if old is not None and raw[va - text_va + text_at] != old:
+            raise ValueError(f"xbe: '{what}' at {va:#x} is not the instruction it was measured on")
+    struct.pack_into("<I", out, 0x108, XBE_HEADERS)
+    out[XBE_CAVE_AT:XBE_CAVE_AT + len(XBE_CAVE)] = XBE_CAVE
+    out[XBE_CAVE_TABLE - base:cave_end - 12] = rows
     for what, old, new in XBE_PATCHES:
         old, new = bytes.fromhex(old), bytes.fromhex(new)
         hits = []

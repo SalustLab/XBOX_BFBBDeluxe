@@ -238,12 +238,15 @@ video, hport muxes it and encodes the audio), and `package --xmv` ships them —
 
 **The run has begun (xemu, 2026-09-24/25).** Retail and the port both boot to their menus, the
 port's DELUXE menu drawn right; textures, models, the mod's new content and sound outside
-cutscenes play. Four things only a boot could show, all fixed in the pipeline: the xbe's XAPI
+cutscenes play. Five things only a boot could show, all fixed in the pipeline: the xbe's XAPI
 media check sent every xiso to the dashboard (F69, one byte); the Xbox's `zUIFont` reads a
 `SetText` id as a float's value, blanking all 807 of the mod's (F70, 12 bytes of the xbe); the
 Xbox resolves no text include only `font.HIP` defines (F71, `text --emit`, 312 TEXTs inlined);
 and the cutscene sound paused on the mod's 0.65 s chunk grid (F72, every CSN with sound re-cut on
-retail's 0.8359 s — `cin_fodder` now plays perfectly). The package is 278 files, 2.447 GiB.
+retail's 0.8359 s — `cin_fodder` now plays perfectly); and Start Game froze with the secret Game
+Options set, because the mod pokes GameCube addresses through `GivePowerUp` and they fault on the
+Xbox (F73: an xbe cave writes each poke's Xbox counterpart, and the options apply). The package
+is 278 files, 2.447 GiB.
 
 ## Layout
 
@@ -355,9 +358,9 @@ them up separately — git is not a substitute for a backup here.
 
 - **The run is partial.** Menus, the hub, Jellyfish Fields and a mod scene have played
   (xemu); most levels, the 139 DXT1-with-transparency textures (`tmp/rwtx/dxt1a.tsv`) and the
-  sound list in `tmp/sound/flags.tsv` are untested. Open from the run: **Start Game freezes**
-  with many Game Options set (Sock Remix alone starts), and the **button icons are the
-  GameCube's** (the mod's `font.HIP`). The prologue's sound stutters from Plankton on — on
+  sound list in `tmp/sound/flags.tsv` are untested. Open from the run: the **button icons are
+  the GameCube's** (the mod's `font.HIP`), and one poke the xbe ignores — `boot.HIP` sends
+  `GivePowerUp 972356` on every scene, a GameCube heap address not yet identified (F73). The prologue's sound stutters from Plankton on — on
   retail too, so xemu's, not the port's.
 - **Sound: what only a running game can settle** (`FORMAT.md` F44, §5f). `b1/b103.HOP` still
   holds 4.88 MB of in-RAM sound as ADPCM, above retail's heaviest 4.27 MB; `SNDS` is assumed to
