@@ -169,7 +169,8 @@ namespace BfbbConvert
         /// the re-encoded clump (`geom --emit`, FORMAT.md F59). Not BSP, which carries
         /// no native geometry. The cutscene and its table of contents (`csn --emit`,
         /// F60-F64): IP converts the CSN's header, anims and cameras but passes its
-        /// sound, JDelta data and visibility through, and has no CTOC class at all.</summary>
+        /// sound, JDelta data and visibility through, and has no CTOC class at all.
+        /// TEXT, its font.HIP-only includes written inline (`text --emit`, F71).</summary>
         private static bool IsTranscodable(AssetType type) =>
             type == AssetType.Texture ||
             type == AssetType.Sound ||
@@ -179,7 +180,8 @@ namespace BfbbConvert
             type == AssetType.JSP ||
             type == AssetType.JSPInfo ||
             type == AssetType.Cutscene ||
-            type == AssetType.CutsceneTableOfContents;
+            type == AssetType.CutsceneTableOfContents ||
+            type == AssetType.Text;
 
         private static bool IsUnconvertable(Asset asset) =>
             asset.assetType == AssetType.SoundInfo ||

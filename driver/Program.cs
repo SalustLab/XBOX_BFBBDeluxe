@@ -32,6 +32,7 @@ namespace BfbbConvert
             string soundDir = null;
             string geomDir = null;
             string csnDir = null;
+            string textDir = null;
             bool dryRun = false;
 
             for (int i = 0; i < args.Length; i++)
@@ -62,6 +63,10 @@ namespace BfbbConvert
                         if (++i >= args.Length) { Console.Error.WriteLine("--csn needs a value"); return ExitFatal; }
                         csnDir = args[i];
                         break;
+                    case "--text":
+                        if (++i >= args.Length) { Console.Error.WriteLine("--text needs a value"); return ExitFatal; }
+                        textDir = args[i];
+                        break;
                     case "--dry-run":
                         dryRun = true;
                         break;
@@ -74,7 +79,7 @@ namespace BfbbConvert
             if (string.IsNullOrEmpty(inPath) || string.IsNullOrEmpty(outPath))
             {
                 Console.Error.WriteLine("usage: bfbbconvert --in <archive> --out <archive> "
-                                        + "[--rwtx <dir>] [--sound <dir>] [--geom <dir>] [--csn <dir>] [--dry-run]");
+                                        + "[--rwtx <dir>] [--sound <dir>] [--geom <dir>] [--csn <dir>] [--text <dir>] [--dry-run]");
                 return ExitFatal;
             }
 
@@ -104,6 +109,8 @@ namespace BfbbConvert
                     LoadOverrides("--geom", geomDir, inPath, archive);
                 if (csnDir != null)
                     LoadOverrides("--csn", csnDir, inPath, archive);
+                if (textDir != null)
+                    LoadOverrides("--text", textDir, inPath, archive);
 
                 // OpenFile detects the source platform, game and endianness from the
                 // file itself (:166-185). The target is set afterwards, so the payload
@@ -121,7 +128,7 @@ namespace BfbbConvert
                 // checks the output against the source's own index for exactly that.
                 fields.Add("\"assets\":" + archive.AssetCount);
                 // rwtx_overrides counts every transcode substituted into this archive,
-                // --rwtx, --sound, --geom and --csn together (the name predates them); hport
+                // --rwtx, --sound, --geom, --csn and --text together (the name predates them); hport
                 // checks it against the rows every index holds for this archive. Leftover counts
                 // the unconvertible assets that remain - no retail twin is ever
                 // substituted for one.

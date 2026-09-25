@@ -16,10 +16,12 @@ Phases: 0 = scan/report/selftest, 1 = convert, 3 = compare + classify + jsp (all
 """
 import argparse
 import array
+import bisect
 import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -437,9 +439,9 @@ def view_residual(recs):
 # that escapes becomes one marked-failed archive instead of a hung sweep.
 
 
-def driver_sig(rwtx_dir=None, sound_dir=None, geom_dir=None, csn_dir=None):
+def driver_sig(rwtx_dir=None, sound_dir=None, geom_dir=None, csn_dir=None, text_dir=None):
     """The inputs a record was produced from, as
-    "<size>:<mtime>[|rwtx:...][|sound:...][|geom:...][|csn:...]".
+    "<size>:<mtime>[|rwtx:...][|sound:...][|geom:...][|csn:...][|text:...]".
 
     Without the driver half, the resume check cannot see a rebuilt converter: the
     source archive is unchanged, so a record written by the *previous* binary still
@@ -449,8 +451,8 @@ def driver_sig(rwtx_dir=None, sound_dir=None, geom_dir=None, csn_dir=None):
     The --rwtx half is the same argument one step further out: re-emitting the
     payloads changes what the driver writes without touching the driver binary or
     the source, so without it a re-emit would be invisible and the tree would keep
-    an older transcode forever. --sound's, --geom's and --csn's indexes are the
-    same argument again.
+    an older transcode forever. --sound's, --geom's, --csn's and --text's indexes
+    are the same argument again.
     """
     try:
         st = os.stat(DRIVER)
@@ -458,7 +460,7 @@ def driver_sig(rwtx_dir=None, sound_dir=None, geom_dir=None, csn_dir=None):
     except OSError:
         sig = ""
     for tag, d in (("rwtx", rwtx_dir), ("sound", sound_dir), ("geom", geom_dir),
-                   ("csn", csn_dir)):
+                   ("csn", csn_dir), ("text", text_dir)):
         if d is None:
             continue
         try:
@@ -470,7 +472,7 @@ def driver_sig(rwtx_dir=None, sound_dir=None, geom_dir=None, csn_dir=None):
 
 
 def convert_log_era(rec):
-    """True when the driver actually received --rwtx, --sound, --geom or --csn.
+    """True when the driver actually received --rwtx, --sound, --geom, --csn or --text.
 
     Not the same as "rwtx_dir is set", and the difference is not academic:
     convert_archive records the requested directory but passes it to the driver
@@ -481,7 +483,7 @@ def convert_log_era(rec):
     convert's resume treat a never-done conversion as fresh.
     """
     return (bool(rec.get("rwtx_dir") or rec.get("sound_dir") or rec.get("geom_dir")
-                 or rec.get("csn_dir"))
+                 or rec.get("csn_dir") or rec.get("text_dir"))
             and not rec.get("residue_only"))
 
 
@@ -568,7 +570,7 @@ def rwtx_index_counts(rwtx_dir):
 
 
 def convert_archive(rel, timeout, residue_only, rwtx_dir=None, outdir=OUTDIR, sound_dir=None,
-                    geom_dir=None, csn_dir=None):
+                    geom_dir=None, csn_dir=None, text_dir=None):
     """Run the driver on one archive. Returns a log record; never raises.
 
     `outdir` exists for the gate, which converts its sample into a scratch tree:
@@ -588,10 +590,11 @@ def convert_archive(rel, timeout, residue_only, rwtx_dir=None, outdir=OUTDIR, so
     effective_sound = sound_dir if not residue_only else None
     effective_geom = geom_dir if not residue_only else None
     effective_csn = csn_dir if not residue_only else None
+    effective_text = text_dir if not residue_only else None
     rec = {"key": key, "rel": rel, "in_path": src,
            "out_path": None if residue_only else out, "residue_only": residue_only,
            "driver_sig": driver_sig(effective_rwtx, effective_sound, effective_geom,
-                                    effective_csn)}
+                                    effective_csn, effective_text)}
     if rwtx_dir is not None:
         rec["rwtx_dir"] = rwtx_dir
     if sound_dir is not None:
@@ -600,6 +603,8 @@ def convert_archive(rel, timeout, residue_only, rwtx_dir=None, outdir=OUTDIR, so
         rec["geom_dir"] = geom_dir
     if csn_dir is not None:
         rec["csn_dir"] = csn_dir
+    if text_dir is not None:
+        rec["text_dir"] = text_dir
     try:
         st = os.stat(src)
         rec["src_size"] = st.st_size
@@ -620,6 +625,8 @@ def convert_archive(rel, timeout, residue_only, rwtx_dir=None, outdir=OUTDIR, so
         cmd += ["--geom", effective_geom]
     if effective_csn is not None:
         cmd += ["--csn", effective_csn]
+    if effective_text is not None:
+        cmd += ["--text", effective_text]
     try:
         # utf-8 + replace: the JSON line is ASCII by construction, but a crash can
         # put anything on stderr, and a decode error here would escape as a raise.
@@ -678,9 +685,10 @@ def convert(args, recs):
     sound_dir = os.path.abspath(args.sound) if args.sound else None
     geom_dir = os.path.abspath(args.geom) if args.geom else None
     csn_dir = os.path.abspath(args.csn) if args.csn else None
+    text_dir = os.path.abspath(args.text) if args.text else None
     expected = Counter()
     for flag, d in (("rwtx", rwtx_dir), ("sound", sound_dir), ("geom", geom_dir),
-                    ("csn", csn_dir)):
+                    ("csn", csn_dir), ("text", text_dir)):
         if d is None or args.residue_only:
             continue
         if not os.path.isfile(os.path.join(d, "index.tsv")):
@@ -690,9 +698,9 @@ def convert(args, recs):
             return 2
         expected.update(rwtx_index_counts(d))
     # The signature convert_archive records - it never hands a dry run --rwtx,
-    # --sound, --geom or --csn, so neither may the comparison, or a dry run never resumes.
+    # --sound, --geom, --csn or --text, so neither may the comparison, or a dry run never resumes.
     sig = driver_sig() if args.residue_only else driver_sig(rwtx_dir, sound_dir, geom_dir,
-                                                            csn_dir)
+                                                            csn_dir, text_dir)
     n_ok = n_failed = n_skipped = leftover_occurrences = 0
     for rel, _rec in targets:
         try:
@@ -712,12 +720,13 @@ def convert(args, recs):
             continue
 
         entry = convert_archive(rel, args.timeout, args.residue_only, rwtx_dir,
-                                sound_dir=sound_dir, geom_dir=geom_dir, csn_dir=csn_dir)
+                                sound_dir=sound_dir, geom_dir=geom_dir, csn_dir=csn_dir,
+                                text_dir=text_dir)
         want = expected.get(rel, 0)
         if entry.get("status") != "failed" and entry.get("rwtx_overrides") != want:
             entry["status"] = "failed"
             entry["error"] = (f"overrides: {entry.get('rwtx_overrides')} applied, "
-                              f"{want} emitted for this archive (--rwtx + --sound + --geom + --csn)")
+                              f"{want} emitted for this archive (--rwtx + --sound + --geom + --csn + --text)")
         append_convert_log(entry)
         leftover_occurrences += entry.get("leftover_occurrences") or 0
         if entry.get("status") == "failed":
@@ -4443,6 +4452,267 @@ def csn_sound_fits(body, dsp):
     return k > 0 and body[:k] == dsp[:k] and len(dsp) <= len(body) + 8
 
 
+# F72: the Xbox streams a cutscene's sound in chunks of 36,864 samples (73,728 B of PCM16 at
+# 44.1 kHz, 147,456 in the first, which pre-buffers one) - every retail chunk but the last is
+# 0.8359 s. The mod's are the GameCube's 0.6502 s (16,384 B of DSP), and on Xbox that sound
+# pauses at every chunk; with retail's chunks it plays clean. So each converted CSN is re-cut.
+CSN_CHUNK = 36864 / 44100
+
+
+def skb_parse(x):
+    """An Xbox Anim item: (xCutsceneAnimHdr + SKB1 head bytes, scale, [per bone
+    [(t, quat s16 x4, tran f32 x3)]], times[-1]) - each bone's keys in time order, the
+    decomp's layout (iAnimSKB.cpp): keys, times, then per interval one key index per bone."""
+    nb, nt, nk = struct.unpack_from("<HHI", x, 24)
+    sc = struct.unpack_from("<3f", x, 32)
+    keys = [struct.unpack_from("<H4h3h", x, 44 + 16 * i) for i in range(nk)]
+    times = struct.unpack_from(f"<{nt}f", x, 44 + 16 * nk)
+    off = struct.unpack_from(f"<{(nt - 1) * nb}H", x, 44 + 16 * nk + 4 * nt) if nt > 1 else ()
+    bones = []
+    for b in range(nb):
+        ks = [off[i * nb + b] for i in range(nt - 1)] if nt > 1 else [b]
+        lo, hi = min(ks), max(ks) + (1 if nt > 1 else 0)
+        bones.append([(times[keys[k][0]], keys[k][1:5], tuple(keys[k][5 + a] * sc[a] for a in range(3)))
+                      for k in range(lo, hi + 1)])
+    return x[:24], sc, bones, times[-1]
+
+
+def skb_build(head, bones):
+    """An Xbox Anim item from skb_parse's parts, its times the union of the bones' keys and
+    its scale, per axis, the largest |translation| over 32,766 - what fits, most precisely."""
+    times = sorted({t for keys in bones for t, _q, _p in keys})
+    ti = {t: i for i, t in enumerate(times)}
+    sc = [max((abs(p[a]) for keys in bones for _t, _q, p in keys), default=0) / 32766 or 1.0
+          for a in range(3)]
+    keys, first = [], []
+    for kb in bones:
+        first.append(len(keys))
+        keys += [(ti[t], *q, *(max(-32767, min(32767, round(p[a] / sc[a]))) for a in range(3)))
+                 for t, q, p in kb]
+    off, at = [], [0] * len(bones)
+    for i in range(len(times) - 1):         # per interval, each bone's key at or before it
+        for b, kb in enumerate(bones):
+            while at[b] + 1 < len(kb) and kb[at[b] + 1][0] <= times[i]:
+                at[b] += 1
+            off.append(first[b] + min(at[b], len(kb) - 2) if len(kb) > 1 else first[b])
+    out = (head[:24] + struct.pack("<HHI3f", len(bones), len(times), len(keys), *sc)
+           + b"".join(struct.pack("<H4h3h", *k) for k in keys)
+           + struct.pack(f"<{len(times)}f", *times) + struct.pack(f"<{len(off)}H", *off))
+    return out + bytes(-len(out) % 4)
+
+
+def quat_slerp(a, b, u):
+    """RtQuatSlerp: the shorter arc from a to b, u in [0, 1]."""
+    d = sum(x * y for x, y in zip(a, b))
+    if d < 0:
+        b, d = [-x for x in b], -d
+    if d > 0.9995:
+        wa, wb = 1 - u, u
+    else:
+        th = math.acos(min(1.0, d))
+        wa, wb = math.sin((1 - u) * th) / math.sin(th), math.sin(u * th) / math.sin(th)
+    return [wa * x + wb * y for x, y in zip(a, b)]
+
+
+def skb_key_at(keys, t, tol=1e-4):
+    """One bone's (quat s16 x4, tran) at time t - the key itself when one sits within tol
+    (building a grid: a chunk edge's key), else iAnimEvalSKB's slerp / lerp between its
+    neighbours, clamped at the ends. tol=0 evaluates as the engine does."""
+    for kt, q, p in keys:
+        if abs(kt - t) <= tol:
+            return q, p
+    before = [k for k in keys if k[0] < t]
+    after = [k for k in keys if k[0] > t]
+    if not before or not after:
+        k = after[0] if not before else before[-1]
+        return k[1], k[2]
+    (ta, qa, pa), (tb, qb, pb) = before[-1], after[0]
+    u = (t - ta) / (tb - ta)
+    q = quat_slerp([v / 32767 for v in qa], [v / 32767 for v in qb], u)
+    return (tuple(max(-32767, min(32767, round(v * 32767))) for v in q),
+            tuple(x + (y - x) * u for x, y in zip(pa, pb)))
+
+
+def csn_regrid(parts):
+    """parts (Xbox byte order, Sound items already PCM) re-cut on retail's chunk grid (F72).
+
+    Boundaries k * CSN_CHUNK up to the cutscene's end. Per new chunk: the sound stream cut
+    147,456 B first then 73,728 B, first in the chunk (32-aligned, as iCSSoundGetData wants);
+    camera frames floor(30*T0) .. floor(30*T1)+1 (xCutscene_SetCamera reads frames at 30 per
+    second, absolute - the exporter's rule, byte-equal on every twin); JDelta frames from the
+    one before the last at or before T0 to the first at or after T1 (absolute times; retail's
+    windows are that or one frame earlier at both ends, from exporter state the file does not
+    hold - this contains both and brackets every time in the chunk); each Anim instance's keys inside the chunk plus one on each
+    edge - a source key when one sits there, else the engine's interpolation - its times made
+    chunk-relative. Cameras and JDelta are moved, never re-sampled; only Anim edges are new."""
+    chunks = parts["chunks"]
+    end = struct.unpack_from("<f", chunks[-1][0], 4)[0]
+    bounds = [0.0]
+    while struct.unpack("<f", struct.pack("<f", len(bounds) * CSN_CHUNK))[0] < end - 1e-4:
+        bounds.append(struct.unpack("<f", struct.pack("<f", len(bounds) * CSN_CHUNK))[0])
+    bounds.append(end)
+    stream, cams, jd, anims, order, present = b"", {}, {}, {}, [], {}
+    for ci, (raw, items) in enumerate(chunks):
+        t0, t1 = struct.unpack_from("<2f", raw, 0)
+        seen = Counter()
+        for t, a, _gap, x in items:
+            key = (t, a, seen[(t, a)])
+            seen[(t, a)] += 1
+            if key not in present:
+                order.append(key)
+            present.setdefault(key, []).append((t0, t1))
+            if t == CSN_SOUND:
+                stream += x
+            elif t == CSN_CAMERA:
+                for i in range(struct.unpack_from("<I", x, 0)[0]):
+                    f = x[4 + 64 * i:68 + 64 * i]
+                    cams.setdefault(key, {}).setdefault(struct.unpack_from("<i", f, 0)[0], f)
+            elif t == CSN_JDANIM:
+                nf, nw = struct.unpack_from("<II", x, 4)
+                d = jd.setdefault(key, [x[:4], nw, []])
+                for i in range(nf):
+                    tb = x[12 + 4 * i:16 + 4 * i]
+                    fr = (tb, x[12 + 4 * nf + 4 * nw * i:12 + 4 * nf + 4 * nw * (i + 1)])
+                    tt = struct.unpack("<f", tb)[0]
+                    # A frame written by two chunks is kept once: same weights, time equal
+                    # or a float's noise away. Different weights are different frames, even
+                    # at one time - the exporter's leading pair (a denormal and 0.0) is two.
+                    if not any(abs(struct.unpack("<f", t_)[0] - tt) < 1e-4 and w == fr[1]
+                               for t_, w in d[2]):
+                        d[2].append(fr)
+            elif t == CSN_ANIM:
+                head, _sc, bones, _dur = skb_parse(x)
+                a_ = anims.setdefault(key, [head, [[] for _ in bones]])
+                for b, kb in enumerate(bones):
+                    # iAnimEvalSKB clamps to the item's first and last key, so a bone holds
+                    # them to the chunk's edges - where the next chunk may start past a cut
+                    kb = ([(0.0, kb[0][1], kb[0][2])] if kb[0][0] > 1e-4 else []) + kb
+                    if kb[-1][0] < t1 - t0 - 1e-4:
+                        kb = kb + [(t1 - t0, kb[-1][1], kb[-1][2])]
+                    a_[1][b] += [(t0 + kt, q, p) for kt, q, p in kb]
+            else:                    # Null (2 in the mod): carried as it is
+                present.setdefault(("raw", key), x)
+    out = []
+    for i, (T0, T1) in enumerate(zip(bounds, bounds[1:])):
+        items = []
+        s0 = 0 if i == 0 else 147456 + 73728 * (i - 1)
+        s1 = 147456 if i == 0 else s0 + 73728
+        for key in order:
+            t, a, _n = key
+            if not any(p0 < T1 - 1e-6 and p1 > T0 + 1e-6 for p0, p1 in present[key]):
+                continue
+            if t == CSN_SOUND:
+                if s0 < len(stream):
+                    items.insert(0, [t, a, b"", stream[s0:s1]])
+            elif t == CSN_CAMERA:
+                fr = cams[key]
+                sel = [fr[f] for f in sorted(fr) if math.floor(30 * T0) <= f <= math.floor(30 * T1) + 1]
+                items.append([t, a, b"", struct.pack("<I", len(sel)) + b"".join(sel)])
+            elif t == CSN_JDANIM:
+                magic, nw, fr = jd[key]
+                ts = [struct.unpack("<f", t_)[0] for t_, _w in fr]
+                a_ = max([j for j, tt in enumerate(ts) if tt <= T0] or [0])
+                b_ = min([j for j, tt in enumerate(ts) if tt >= T1] or [len(ts) - 1])
+                sel = fr[max(a_ - 1, 0):b_ + 1]   # brackets every time in the chunk
+                body = (magic + struct.pack("<II", len(sel), nw) + b"".join(t_ for t_, _w in sel)
+                        + b"".join(w for _t, w in sel))
+                items.append([t, a, b"", body + bytes(-len(body) % 16)])
+            elif t == CSN_ANIM:
+                head, samples = anims[key]
+                bones = []
+                for s in samples:
+                    ks = []                 # time order; a chunk edge's key twice -> once,
+                    for k in sorted(s, key=lambda k: k[0]):         # unless its two keys
+                        if ks and k[0] - ks[-1][0] <= 1e-4:         # differ: a cut on the
+                            if (k[1], k[2]) == (ks[-1][1], ks[-1][2]):   # mod's edge, kept
+                                continue                            # as a step 0.2 ms long
+                            ks[-1] = (k[0] - 2e-4, ks[-1][1], ks[-1][2])
+                        ks.append(k)
+                    inner = [(kt - T0, q, p) for kt, q, p in ks if T0 + 1e-4 < kt < T1 - 1e-4]
+                    qa, pa = skb_key_at(ks, T0)
+                    qb, pb = skb_key_at(ks, T1)
+                    rel = lambda v: struct.unpack("<f", struct.pack("<f", v))[0]
+                    bones.append([(0.0, qa, pa)] + [(rel(kt), q, p) for kt, q, p in inner]
+                                 + [(rel(T1 - T0), qb, pb)])
+                items.append([t, a, b"", skb_build(head, bones)])
+            else:
+                items.append([t, a, b"", present[("raw", key)]])
+        out.append([struct.pack("<2f2I", T0, T1, len(items), i), items])
+    return dict(parts, chunks=out), None
+
+
+def csn_sample(c, T, cache=None):
+    """Every track of a parsed Xbox-order CSN at time T, as the engine reads it: {(type, id,
+    n): value} - Anim per bone (quat / 32767, translation), iAnimEvalSKB's reading; Camera
+    the frames floor(30T) and the next (xCutscene_SetCamera's pair); JDAnim the weights lerped
+    between the frames around T (JDeltaEval). The chunk is the one holding T;
+    `cache`, a dict kept for one comparison, holds each Anim item's parse."""
+    cache = {} if cache is None else cache
+    for raw, items in c["chunks"]:
+        t0, t1 = struct.unpack_from("<2f", raw, 0)
+        if t0 - 1e-6 <= T <= t1 + 1e-6:
+            break
+    out, seen = {}, Counter()
+    for t, a, _g, x in items:
+        key = (t, a, seen[(t, a)])
+        seen[(t, a)] += 1
+        if t == CSN_ANIM:
+            if id(x) not in cache:
+                _h, _sc, bones, dur = skb_parse(x)
+                cache[id(x)] = (x, dur, [(kb, [k[0] for k in kb]) for kb in bones], _sc)
+            _x, dur, bones, sc = cache[id(x)]
+            tt, vals = max(0.0, min(T - t0, dur)), []
+            for kb, kts in bones:
+                j = bisect.bisect_left(kts, tt)
+                q, p = skb_key_at(kb[max(j - 1, 0):j + 1], tt, tol=0)   # its neighbours
+                vals.append((tuple(v / 32767 for v in q), p, sc))
+            out[key] = vals
+        elif t == CSN_CAMERA:
+            fr = {struct.unpack_from("<i", x, 4 + 64 * i)[0]: x[4 + 64 * i:68 + 64 * i]
+                  for i in range(struct.unpack_from("<I", x, 0)[0])}
+            f = math.floor(30 * T)
+            out[key] = (fr.get(f), fr.get(f + 1))
+        elif t == CSN_JDANIM:
+            nf, nw = struct.unpack_from("<II", x, 4)
+            ts = struct.unpack_from(f"<{nf}f", x, 12)
+            ws = [struct.unpack_from(f"<{nw}f", x, 12 + 4 * nf + 4 * nw * i) for i in range(nf)]
+            i = max([j for j, tt in enumerate(ts) if tt <= T] or [0])
+            if i + 1 < nf and ts[i + 1] > ts[i]:
+                u = min(max((T - ts[i]) / (ts[i + 1] - ts[i]), 0.0), 1.0)
+                out[key] = (tuple(p + (q - p) * u for p, q in zip(ws[i], ws[i + 1])), False)
+            else:                   # no frame after T in this chunk: the weights hold
+                out[key] = (ws[i], True)
+    return out
+
+
+def csn_sample_diff(a, b, end, step=1 / 97):
+    """Largest differences between two parsed Xbox-order CSNs sampled every `step` seconds:
+    (quat, translation in quantization steps - the larger item's scale, JDelta weight,
+    camera frame pairs that differ, samples, JDelta samples b holds - no frame after T in
+    b's chunk, an exporter window; not compared)."""
+    dq = dp = dw = 0.0
+    dc = n = held = 0
+    T, ca, cb = 0.0, {}, {}
+    while T <= end:
+        sa, sb = csn_sample(a, T, ca), csn_sample(b, T, cb)
+        for k in sa.keys() & sb.keys():
+            if k[0] == CSN_ANIM:
+                for (qa, pa, sa_), (qb, pb, sb_) in zip(sa[k], sb[k]):
+                    dq = max(dq, min(max(abs(x - y) for x, y in zip(qa, qb)),
+                                     max(abs(x + y) for x, y in zip(qa, qb))))
+                    dp = max(dp, max(abs(x - y) / max(u, v) for x, y, u, v in zip(pa, pb, sa_, sb_)))
+            elif k[0] == CSN_CAMERA:
+                dc += sa[k] != sb[k]
+            elif k[0] == CSN_JDANIM:
+                if sb[k][1]:
+                    held += 1
+                else:
+                    dw = max(dw, max((abs(x - y) for x, y in zip(sa[k][0], sb[k][0])), default=0.0))
+        n += 1
+        T += step
+    return dq, dp, dw, dc, n, held
+
+
 def csn_to_xbox(buf, sound_of):
     """(Xbox CSN, why): csn_parts_xbox, then each Sound item replaced by its PCM.
 
@@ -4472,6 +4742,9 @@ def csn_to_xbox(buf, sound_of):
                     n = len(it[3])
                     it[3] = pcm[o * 7 // 2:min((o + n) * 7 // 2, len(pcm))]
                     o += n
+        parts, why = csn_regrid(parts)       # F72: retail's chunk grid, or the sound pauses
+        if parts is None:
+            return None, why
     return csn_build(parts, "<"), None
 
 
@@ -4518,12 +4791,13 @@ def csn_verb(recs, args):
     models and visibility tables as the width rule converts them, retail's nCIN.
 
     The oracle has three answer keys: the output itself (Xbox magic, re-laid out it
-    is its own bytes, every Sound item 32-aligned), the source (same entries, items,
-    types, sizes and times; the sound stream a prefix of the SNDS's PCM - of out/'s
-    SNDS too, once swept), and the retail twin (data entries identical, visibility,
-    the stream's SNR against retail's). IP's Anim and Camera conversion is not
-    re-derived here: the emit equals it item for item (F61, measured before the
-    sweep), and those items are value-for-value the source's by construction.
+    is its own bytes, every Sound item 32-aligned), the source (same data entries; on
+    retail's chunk grid when it streams sound, F72, the silent keeping the source's;
+    every track sampled as the engine evaluates it - Anim within its quantization,
+    JDelta and camera exact where the source's own chunk brackets the time; the sound
+    stream a prefix of the SNDS's PCM - of out/'s SNDS too, once swept), and the retail
+    twin (grid, items and camera frames identical, data entries, visibility, the
+    stream's SNR against retail's, the tracks' distance from retail's).
     """
     if not os.path.isdir(MOD_ROOT) or not os.path.isdir(GAME_ROOT):
         print("csn: an input tree is missing; see GAME_ROOT/MOD_ROOT", file=sys.stderr)
@@ -4683,6 +4957,7 @@ def csn_verb(recs, args):
             if len(parts) == 3 and parts[0] != "mod_rel":
                 rows.append((parts[0], int(parts[1]), parts[2]))
     res, dbs, bufs, problems = Counter(), [], {"out": [0, 0, 0], "ret": [0, 0, 0]}, []
+    worst = {"src": [0.0, 0.0, 0.0], "ret": [0.0, 0.0, 0.0], "held": 0}
     def load(name):
         with open(os.path.join(emit, name), "rb") as fh:
             return fh.read()
@@ -4707,15 +4982,29 @@ def csn_verb(recs, args):
             continue
         c, s = csn_parse(out), csn_parse(src)
         res[("CSN Xbox magic, re-laid out = own bytes", c["e"] == "<" and csn_build(c, "<") == out)] += 1
-        shape = lambda k: ([(t, a, len(x)) for t, a, _c, _f, x in k["data"]],
-                           [(struct.unpack_from(k["e"] + "2f", raw), [(t, a) for t, a, _g, _x in its])
-                            for raw, its in k["chunks"]])
-        res[("CSN entries, items, types and times = the source's", shape(c)[1] == shape(s)[1]
-             and [(t, a) for t, a, _n in shape(c)[0]] == [(t, a) for t, a, _n in shape(s)[0]])] += 1
-        sizes = [(len(x), len(y)) for (_r, a), (_q, b) in zip(c["chunks"], s["chunks"])
-                 for (t, _i, _g, x), (_u, _j, _h, y) in zip(a, b) if t != CSN_SOUND]
-        res[("CSN non-sound items the source's size", all(p == q for p, q in sizes))] += 1
+        res[("CSN data entries = the source's", [(t, a) for t, a, _c, _f, _x in c["data"]]
+             == [(t, a) for t, a, _c, _f, _x in s["data"]])] += 1
         sid, stream, aligned = csn_sound_stream(c)
+        # F72: on retail's grid when it streams sound (the silent keep the source's), and
+        # every track the source's as the engine evaluates it.
+        heads_ = [struct.unpack_from("<2f", raw) for raw, _its in c["chunks"]]
+        end = heads_[-1][1]
+        if sid is not None:
+            f32 = lambda v: struct.unpack("<f", struct.pack("<f", v))[0]
+            grid = all(t0 == f32(i * CSN_CHUNK) and (t1 == f32((i + 1) * CSN_CHUNK) or i == len(heads_) - 1)
+                       for i, (t0, t1) in enumerate(heads_))
+            sizes = [len(x) for _r, its in c["chunks"] for t, _a, _g, x in its if t == CSN_SOUND]
+            want = [147456] + [73728] * (len(sizes) - 1)
+            res[("CSN on retail's grid, sound 147,456 then 73,728 a chunk",
+                 grid and sizes[:-1] == want[:-1] and 0 < sizes[-1] <= want[-1])] += 1
+        else:
+            res[("CSN silent: the source's grid kept", heads_ == [struct.unpack_from(">2f", raw)
+                                                             for raw, _its in s["chunks"]])] += 1
+        dq, dp, dw, dc, n, held = csn_sample_diff(c, csn_parts_xbox(s)[0], end, 1 / 61)
+        res[("CSN tracks = the source's, sampled (Anim quantization, JDelta and camera exact)",
+             dq <= 3e-4 and dp <= 1.5 and dw <= 1e-6 and dc == 0)] += 1
+        worst["src"] = [max(v, w) for v, w in zip(worst["src"], (dq, dp, dw))]
+        worst["held"] += held
         res[("CSN Sound items 32-aligned", aligned)] += 1
         bufs["out"] = [max(v, w) for v, w in zip(bufs["out"], c["h"][4:7])]
         if sid is not None:
@@ -4732,6 +5021,15 @@ def csn_verb(recs, args):
             res[("CSN with no retail twin",)] += 1
             continue
         bufs["ret"] = [max(v, w) for v, w in zip(bufs["ret"], r["h"][4:7])]
+        if sid is not None:
+            items = lambda k: [sorted(Counter((t, a) for t, a, _g, _x in its).items()) for _r, its in k["chunks"]]
+            cams = lambda k: [[x for t, _a, _g, x in its if t == CSN_CAMERA] for _r, its in k["chunks"]]
+            same = ([raw[:8] for raw, _i in c["chunks"]] == [raw[:8] for raw, _i in r["chunks"]]
+                    and items(c) == items(r) and cams(c) == cams(r))
+            # the mod's content decides the rest - pg12's game_win runs 16 chunks longer
+            res[("twin grid, items, camera frames", "= retail" if same else "differs")] += 1
+            dq, dp, dw, _dc, _n, _h = csn_sample_diff(c, r, end, 1 / 61)
+            worst["ret"] = [max(v, w) for v, w in zip(worst["ret"], (dq, dp, dw))]
         rd = {(t, a): x for t, a, _c, _f, x in r["data"]}
         for t, a, _c, _f, x in c["data"]:
             if x and (t, a) in rd:
@@ -4749,6 +5047,9 @@ def csn_verb(recs, args):
         dbs.sort()
         print(f"   sound stream vs retail's: {len(dbs)} twins, median {dbs[len(dbs) // 2]:.1f} dB, "
               f"min {dbs[0]:.1f}, {sum(x >= 20 for x in dbs)} >= 20 dB")
+    print(f"   tracks sampled, worst (quat, translation in steps, JDelta weight): vs source "
+          f"{[round(v, 6) for v in worst['src']]}, vs retail twins {[round(v, 6) for v in worst['ret']]}; "
+          f"{worst['held']} JDelta samples the source holds (its exporter window) not compared")
     print(f"   buffers (maxModel, maxBufEven, maxBufOdd): largest emitted {bufs['out']}, "
           f"largest of their retail twins {bufs['ret']}")
     for p in problems:
@@ -6640,6 +6941,34 @@ def selftest():
           f"{db if db is None else round(db, 1)} dB (want >= 20)")
     bad += 0 if ok else 1
 
+    # F72: a converted cutscene is on retail's chunk grid (36,864 samples a chunk), or its
+    # sound pauses at every chunk on Xbox. Against the retail twin: the grid to the bit, the
+    # same items, the camera frames to the byte, the sound 147,456 then 73,728 a chunk; against
+    # the source, every track evaluated as the engine does: Anim within its quantization,
+    # JDelta and camera exact (where the source's own chunk brackets the time).
+    ok, why, got = False, "no fixture", None
+    if "cin_slick" in mcsn and "cin_slick" in rcsn:
+        with open(os.path.join(MOD_ROOT, "gy", "gy01.HOP"), "rb") as fh:
+            gd = fh.read()
+        out, why = csn_to_xbox(mcsn["cin_slick"], lambda sid: cutscene_sound(gd, sid))
+        if out:
+            o, r = csn_parse(out), csn_parse(rcsn["cin_slick"])
+            s = csn_parts_xbox(csn_parse(mcsn["cin_slick"]))[0]
+            items = lambda c: [sorted(Counter((t, a) for t, a, _g, _x in its).items()) for _r, its in c["chunks"]]
+            kind = lambda c, k: [[x for t, _a, _g, x in its if t == k] for _r, its in c["chunks"]]
+            snd = [[len(x) for x in ch] for ch in kind(o, CSN_SOUND)]
+            end = struct.unpack_from("<f", o["chunks"][-1][0], 4)[0]
+            got = csn_sample_diff(o, s, end)
+            ok = ([c[0][:8] for c in o["chunks"]] == [c[0][:8] for c in r["chunks"]] == [c[0][:8] for c in r["chunks"]]
+                  and len(o["chunks"]) == 24 and items(o) == items(r)
+                  and kind(o, CSN_CAMERA) == kind(r, CSN_CAMERA)
+                  and snd[:-1] == [[147456]] + [[73728]] * 22 and snd[-1][0] <= 73728
+                  and got[0] <= 3e-4 and got[1] <= 1.5 and got[2] <= 1e-6 and got[3] == 0)
+    print(f"  [{'ok' if ok else 'FAIL'}] CSN on retail's grid, gy01 cin_slick: {why or ''}24 chunks, "
+          f"bounds, items, cameras = retail's; vs source (quat, tran steps, JDelta, camera): "
+          f"{got and tuple(round(v, 6) for v in got[:4])}")
+    bad += 0 if ok else 1
+
     # F64: CTOC is a count, then each cutscene's header area (its first headerSize
     # bytes) - on GC and on Xbox alike; so the Xbox table is the converted CSN's.
     ok = False
@@ -6676,8 +7005,8 @@ def selftest():
     plan, excluded = package_plan()
     src = lambda rel: plan.get(rel, (None,))[0]
     why = dict(excluded)
-    ok = (src("default.xbe") == src("plat.HIP") == src("b2/b201.HOP") == src("fmv/Intro.xmv") == "retail"
-          and src("sb.ini") == "mod" and src("boot.HIP") == src("b1/b101.HOP") == "converted"
+    ok = (src("plat.HIP") == src("b2/b201.HOP") == src("fmv/Intro.xmv") == "retail"
+          and src("default.xbe") == "patched" and src("sb.ini") == "mod" and src("boot.HIP") == src("b1/b101.HOP") == "converted"
           and "fmv/tak.bik" in why and "mn-pal/mnu3.HIP" in why and "CLAUDE.md" in why
           and not any(r.startswith("mn-pal/") or r.endswith(".bik") for r in plan))
     print(f"  [{'ok' if ok else 'FAIL'}] package plan: {len(plan)} files "
@@ -6706,6 +7035,51 @@ def selftest():
             pass
     print(f"  [{'ok' if ok else 'FAIL'}] package plan --xmv: {len(bink)} ports replace retail's "
           f"or join it ({len(xplan)} files); one missing refuses")
+    bad += 0 if ok else 1
+    # F69, F70: the package's xbe is retail's with XAPI's media check made a jmp (or it leaves
+    # for the dashboard on any disc nothing authenticates) and zUIFont's SetText/Visible
+    # reading its text id as the param's bits, as the GameCube does (or every SetText blanks).
+    with open(os.path.join(GAME_ROOT, "default.xbe"), "rb") as fh:
+        raw = fh.read()
+    got = xbe_patch(raw)
+    diff = [i for i in range(len(raw)) if raw[i] != got[i]] if len(got) == len(raw) else None
+    want = [0x10674D, *range(0x10674F, 0x106754), 0x1067A6, *range(0x1067A8, 0x1067AD), 0x1A747A]
+    ok = (diff == want and (raw[0x1A747A], got[0x1A747A]) == (0x7D, 0xEB)
+          and got[0x10674D:0x106754] == got[0x1067A6:0x1067AD] == bytes.fromhex("8b009090909090"))
+    try:
+        xbe_patch(got)
+        ok = False
+    except ValueError:
+        pass
+    print(f"  [{'ok' if ok else 'FAIL'}] xbe patch: {len(diff or ())} bytes - media check 7D -> EB, "
+          f"zUIFont SetText/Visible fld+_ftol2 -> mov; a patched xbe refuses a second patch")
+    bad += 0 if ok else 1
+    # F71: the Xbox resolves no {i:name} include defined only in font.HIP, so `text --emit`
+    # writes those includes out inline. Its writer is IP's AssetTEXT, byte for byte.
+    rel = "mn/mnu3.HIP"
+    with open(os.path.join(MOD_ROOT, rel), "rb") as fh:
+        src = fh.read()
+    with open(os.path.join(OUTDIR, rel), "rb") as fh:
+        out = fh.read()
+    with open(os.path.join(MOD_ROOT, "font.HIP"), "rb") as fh:
+        font = fh.read()
+    defs = {e["name"]: text_body(payload(font, e["off"], e["size"]), ">")
+            for e in parse_ahdr(font) if e["name"] == "location_color"}
+    got = text_expand(b"{i:location_color}Original Socks{i:keyword}", defs)
+    # out/ holds IP's TEXT where nothing is inlined and `text --emit`'s where something is:
+    # one writer must reproduce both, the source's characters expanded or not.
+    oe = {e["id"]: e for e in parse_ahdr(out)}
+    se = [e for e in parse_ahdr(src) if e["type"] == "TEXT"]
+    same = inlined = 0
+    for e in se:
+        s = text_body(payload(src, e["off"], e["size"]), ">")
+        t = text_expand(s, defs)
+        same += text_to_xbox(t) == payload(out, oe[e["id"]]["off"], oe[e["id"]]["size"])
+        inlined += t != s
+    ok = (same == len(se) > 100 and inlined > 0
+          and got == b"{red=0}{blue=.5}{green=0}Original Socks{i:keyword}")
+    print(f"  [{'ok' if ok else 'FAIL'}] TEXT to Xbox, {rel}: {same} of {len(se)} = out/'s bytes "
+          f"({len(se) - inlined} IP's, {inlined} inlined); {got[:40]!r}")
     bad += 0 if ok else 1
 
     # Phase 3 item 4b: the XMV container, read and rebuilt from its parts alone - every
@@ -6780,6 +7154,8 @@ def verify(recs):
       cutscene  no CSN is still big-endian, each one's Sound items are a prefix of its
                 own SNDS, and each CTOC is its count and the Xbox header areas of the
                 cutscenes it lists (of those it holds - three list another archive's).
+      text      no TEXT includes a TEXT only font.HIP defines - the Xbox resolves none
+                (F71), so the string would draw empty (an output without --text).
 
     It also declares, without failing, every convertible-type asset whose output
     bytes are still the GameCube source's: the driver's passthroughs and the
@@ -6796,6 +7172,7 @@ def verify(recs):
     n_ok = n_missing = 0
     bad = []
     unchanged = Counter()
+    font_only = set(text_font_only(OUTDIR, "<", used_only=False)) if os.path.isdir(OUTDIR) else set()
     for rec in sorted(todo, key=lambda r: r["rel"]):
         rel = rec["rel"]
         path = os.path.join(OUTDIR, rel)
@@ -6928,6 +7305,11 @@ def verify(recs):
             problems.append(f"{stream_bad} CSN sound streams not a prefix of their SNDS")
         if ctoc_bad:
             problems.append(f"{ctoc_bad} CTOC not the Xbox header areas of their cutscenes")
+        unresolved = sum(bool(font_only & {m.decode("latin-1") for m in re.findall(
+                             rb"\{i:([^}]*)\}", text_body(payload(data, e["off"], e["size"]), "<"))})
+                         for e in oe if e["type"] == "TEXT")
+        if unresolved:
+            problems.append(f"{unresolved} TEXT include a TEXT only font.HIP defines (no --text)")
 
         if problems:
             bad.append(rel)
@@ -6948,10 +7330,94 @@ def verify(recs):
     return 0
 
 
+# ------------------------------------------------------------------ text
+# F71. A TEXT is a u32 length and its characters; `{i:name}` includes the TEXT named name.
+# The Xbox resolves no include defined only in font.HIP - retail relies on none, the mod on
+# four - so `text --emit` writes each such include out inline, the one change to a string.
+
+def text_body(buf, en):
+    """A TEXT payload's characters; en is its byte order (">" GameCube, "<" Xbox)."""
+    n, = struct.unpack_from(en + "I", buf, 0)
+    return buf[4:4 + n]
+
+
+def text_to_xbox(s):
+    """s as IP's AssetTEXT.Serialize writes it little-endian: the length, the characters,
+    then zeros to a 4-byte boundary - at least one, unless s ends on a NUL already there."""
+    out = struct.pack("<I", len(s)) + s
+    if not (s and len(out) % 4 == 0 and s.endswith(b"\0")):
+        out += b"\0" * (4 - len(out) % 4)
+    return out
+
+
+def text_expand(s, defs):
+    """s with every {i:name} whose name is in defs replaced by that TEXT's characters."""
+    for _ in range(4):          # a definition could include another; none does
+        t = re.sub(rb"\{i:([^}]*)\}", lambda m: defs.get(m.group(1).decode("latin-1"), m.group(0)), s)
+        if t == s:
+            break
+        s = t
+    return s
+
+
+def text_font_only(root, en, used_only=True):
+    """{name: characters} of each TEXT an include uses that only root's font.HIP defines
+    (with used_only=False, every TEXT only font.HIP defines, used or not)."""
+    where, used, defs = defaultdict(set), set(), {}
+    for p, rel in walk_archives(root, NOT_GAME):
+        with open(p, "rb") as fh:
+            d = fh.read()
+        for e in parse_ahdr(d):
+            if e["type"] != "TEXT":
+                continue
+            s = text_body(payload(d, e["off"], e["size"]), en)
+            where[e["name"]].add(rel)
+            if rel == "font.HIP":
+                defs[e["name"]] = s.rstrip(b"\0")
+            used.update(m.decode("latin-1") for m in re.findall(rb"\{i:([^}]*)\}", s))
+    names = used if used_only else defs
+    return {n: defs[n] for n in sorted(names) if where.get(n) == {"font.HIP"}}
+
+
+def text_verb(recs, args):
+    """`text [--emit DIR]`: the mod's TEXTs that use an include only font.HIP defines (F71).
+    Read-only without --emit; with it, each such TEXT with its includes written inline, as
+    the Xbox payload (`text_to_xbox`), plus the driver's three-column index.tsv (`--text`)."""
+    defs = text_font_only(MOD_ROOT, ">")
+    print(f"text: {len(defs)} includes only font.HIP defines: " +
+          ", ".join(f"{n} = {s.decode('latin-1')!r}" for n, s in defs.items()))
+    rels = sorted(r["rel"] for r in recs.values() if r["tree"] == "mod" and is_valid(r))
+    index = []
+    for rel in rels:
+        _d, es = _entries_of(MOD_ROOT, rel, ("TEXT",))
+        for e, b in es:
+            s = text_body(b, ">")
+            t = text_expand(s, defs)
+            if t != s:
+                index.append((rel, e["id"], text_to_xbox(t)))
+    by_rel = Counter(rel for rel, _a, _o in index)
+    print(f"text: {len(index)} TEXTs in {len(by_rel)} archives use them: "
+          + ", ".join(f"{r} {n}" for r, n in sorted(by_rel.items())))
+    if args.emit:
+        emit = os.path.abspath(args.emit)
+        os.makedirs(emit, exist_ok=True)
+        with open(os.path.join(emit, "index.tsv"), "w", encoding="utf-8", newline="") as fh:
+            fh.write("mod_rel\tasset_id\tpayload\n")
+            for rel, aid, out in index:
+                name = f"{rel}/{aid:08x}.bin"
+                os.makedirs(os.path.dirname(os.path.join(emit, name)), exist_ok=True)
+                with open(os.path.join(emit, name), "wb") as bf:
+                    bf.write(out)
+                fh.write(f"{rel}\t{aid}\t{name}\n")
+        print(f"text --emit: {len(index)} TEXTs -> {emit}")
+    return 0
+
+
 # ------------------------------------------------------------------ package
 # Phase 5. The merged tree is retail Xbox with the mod laid over it, exactly as the mod
 # lies over the GameCube disc (PLAN P7): a file the mod ships replaces retail's, and
-# one it does not ship stays retail's (plat.HIP, b2/b201.HOP, default.xbe, the .xmv).
+# one it does not ship stays retail's (plat.HIP, b2/b201.HOP, the .xmv) - default.xbe too,
+# media-patched (F69).
 
 # The mod's files the package leaves out, each with the reason the manifest records.
 NOT_PACKAGED = (
@@ -6963,6 +7429,45 @@ NOT_PACKAGED = (
      "--emit DIR` wrote in its place; without it retail's .xmv stays (F68)"),
 )
 
+# The package's xbe patches, each (what, retail's bytes, the patched bytes) - a context
+# found exactly once in .text. F69: XAPI's media check `call; test eax, eax; jge` is
+# extract-xiso's pattern; its jge taken means an authenticated disc, the jmp keeps the game.
+# F70: zUIFontEventCB reads the text id of Visible (3, 503) and SetText (334) as
+# `(U32)toParam[0]` - fld + _ftol2, the float's *value* - where the GameCube reads its bits;
+# `mov eax, [eax]` (+ 5 nops for the call) reads the bits, as the mod's 807 SetText expect.
+XBE_PATCHES = (
+    ("media check", "e8cafdffff85c07d", "e8cafdffff85c0eb"),
+    ("zUIFont Visible text id", "85c08b7424147410d900e81c6f0a00", "85c08b74241474108b009090909090"),
+    ("zUIFont SetText text id", "8b44241c85c07449d900e8c36e0a00", "8b44241c85c074498b009090909090"),
+)
+
+
+def xbe_patch(raw):
+    """retail's xbe with XBE_PATCHES applied, nothing else. Raises ValueError unless
+    .text holds each patch's retail bytes exactly once."""
+    base, = struct.unpack_from("<I", raw, 0x104)
+    nsec, table = struct.unpack_from("<II", raw, 0x11C)
+    for i in range(nsec):
+        o = table - base + i * 0x38
+        text_at, text_size, name_at = struct.unpack_from("<III", raw, o + 12)
+        if raw[name_at - base:raw.index(b"\0", name_at - base)] == b".text":
+            break
+    else:
+        raise ValueError("xbe: no .text section")
+    out = bytearray(raw)
+    for what, old, new in XBE_PATCHES:
+        old, new = bytes.fromhex(old), bytes.fromhex(new)
+        hits = []
+        at = raw.find(old, text_at, text_at + text_size)
+        while at >= 0:
+            hits.append(at)
+            at = raw.find(old, at + 1, text_at + text_size)
+        if len(hits) != 1:
+            raise ValueError(f"xbe: {len(hits)} unpatched '{what}' in .text, want exactly 1")
+        out[hits[0]:hits[0] + len(new)] = new
+    return bytes(out)
+
+
 # FATX, the Xbox HDD's file system: a name is at most 42 characters from this set.
 FATX_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
                  "!#$%&'()-.@[]^_`{}~ ")
@@ -6971,7 +7476,8 @@ FATX_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789
 def package_plan(xmv_dir=None):
     """({rel: (source, path)}, [(rel, reason)]) - what `package` would copy, read-only.
 
-    source is `retail` (GAME_ROOT), `mod` (MOD_ROOT, copied as is: sb.ini is retail's
+    source is `retail` (GAME_ROOT), `patched` (GAME_ROOT's default.xbe, which `package`
+    writes through xbe_patch - F69, F70), `mod` (MOD_ROOT, copied as is: sb.ini is retail's
     plus the mod's one Menu12 line), `converted` (OUTDIR - every archive the mod
     ships) or, given xmv_dir, `xmv` (xmv_dir/<xmv_rel> - each .bik's port, replacing
     retail's movie or joining it). Nothing is dropped silently: every file of either
@@ -6990,7 +7496,7 @@ def package_plan(xmv_dir=None):
         if rel in NOT_GAME_FILES:
             excluded.append((rel, "not game data"))
         else:
-            plan[rel] = ("retail", p)
+            plan[rel] = ("patched" if rel == "default.xbe" else "retail", p)
     spelled = {rel.lower(): rel for rel in plan}
     for rel, p in walk(MOD_ROOT):
         reason = next((why for match, why in NOT_PACKAGED if match(rel)), None)
@@ -7071,7 +7577,9 @@ def package(recs, xmv_dir=None):
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         h, size = hashlib.sha1(), 0
         with open(src, "rb") as fi, open(dst, "wb") as fo:
-            for chunk in iter(lambda: fi.read(1 << 20), b""):
+            chunks = [xbe_patch(fi.read())] if source == "patched" else \
+                iter(lambda: fi.read(1 << 20), b"")
+            for chunk in chunks:
                 h.update(chunk)
                 fo.write(chunk)
                 size += len(chunk)
@@ -7126,7 +7634,7 @@ def main():
     ap.add_argument("verb", nargs="?", default="report",
                     choices=["scan", "convert", "report", "residual", "verify",
                              "compare", "classify", "rwtx", "sound", "jsp", "geom", "csn",
-                             "package", "xmv"])
+                             "text", "package", "xmv"])
     ap.add_argument("--selftest", action="store_true", help="validate the parser (Phase 0)")
     ap.add_argument("--force", action="store_true", help="redo even when unchanged")
     ap.add_argument("--archive", action="append", default=[], metavar="REL",
@@ -7140,8 +7648,8 @@ def main():
                     help="compare | classify | sound | jsp | geom | csn: write the per-row detail "
                          "to PATH (nothing is written without it)")
     ap.add_argument("--emit", metavar="DIR",
-                    help="rwtx | sound | geom | csn: write the transcoded payloads and an "
-                         "index.tsv to DIR for the driver's --rwtx / --sound / --geom / --csn; "
+                    help="rwtx | sound | geom | csn | text: write the transcoded payloads and an "
+                         "index.tsv to DIR for the driver's --rwtx / --sound / --geom / --csn / --text; "
                          "xmv: write the mod's video as XMV to DIR for package --xmv "
                          "(nothing is written without it)")
     ap.add_argument("--converted", action="store_true",
@@ -7167,6 +7675,9 @@ def main():
     ap.add_argument("--csn", metavar="DIR",
                     help="convert: substitute the converted cutscenes emitted to DIR "
                          "(python hport.py csn --emit DIR); resume-keyed like --rwtx")
+    ap.add_argument("--text", metavar="DIR",
+                    help="convert: substitute the TEXTs emitted to DIR, their font.HIP-only "
+                         "includes inline (python hport.py text --emit DIR, F71)")
     args = ap.parse_args()
 
     if args.selftest:
@@ -7195,6 +7706,7 @@ def main():
         "geom": lambda: (geom_transcode_verb if args.emit or args.oracle
                          else geom_verb)(recs, args),
         "csn": lambda: csn_verb(recs, args),
+        "text": lambda: text_verb(recs, args),
         "report": lambda: view_report(recs) or 0,
         "residual": lambda: view_residual(recs) or 0,
         "package": lambda: package(recs, args.xmv),

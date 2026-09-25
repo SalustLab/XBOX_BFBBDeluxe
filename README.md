@@ -236,6 +236,15 @@ all 22 of retail's byte for byte, `xmv --emit` writes the mod's ten (FFmpeg enco
 video, hport muxes it and encodes the audio), and `package --xmv` ships them — 278 files,
 2.442 GiB (`FORMAT.md` F67–F68). Everything feasible is converted; the emulator run is next.
 
+**The run has begun (xemu, 2026-09-24/25).** Retail and the port both boot to their menus, the
+port's DELUXE menu drawn right; textures, models, the mod's new content and sound outside
+cutscenes play. Four things only a boot could show, all fixed in the pipeline: the xbe's XAPI
+media check sent every xiso to the dashboard (F69, one byte); the Xbox's `zUIFont` reads a
+`SetText` id as a float's value, blanking all 807 of the mod's (F70, 12 bytes of the xbe); the
+Xbox resolves no text include only `font.HIP` defines (F71, `text --emit`, 312 TEXTs inlined);
+and the cutscene sound paused on the mod's 0.65 s chunk grid (F72, every CSN with sound re-cut on
+retail's 0.8359 s — `cin_fodder` now plays perfectly). The package is 278 files, 2.447 GiB.
+
 ## Layout
 
 Four artifacts, in layers. Each layer has exactly one job.
@@ -344,18 +353,19 @@ them up separately — git is not a substitute for a backup here.
 
 ## Open risks
 
-- **Nothing has run.** Structural checks and the texture and sound oracles are all the
-  evidence there is, and the emulator run is deliberately the last step (`PLAN.md` Phase 3,
-  remaining work). It will also decide the 139 CMPR textures emitted as DXT1 with transparency,
-  a form retail never ships (`tmp/rwtx/dxt1a.tsv`), and the sound list in `tmp/sound/flags.tsv`.
+- **The run is partial.** Menus, the hub, Jellyfish Fields and a mod scene have played
+  (xemu); most levels, the 139 DXT1-with-transparency textures (`tmp/rwtx/dxt1a.tsv`) and the
+  sound list in `tmp/sound/flags.tsv` are untested. Open from the run: **Start Game freezes**
+  with many Game Options set (Sock Remix alone starts), and the **button icons are the
+  GameCube's** (the mod's `font.HIP`). The prologue's sound stutters from Plankton on — on
+  retail too, so xemu's, not the port's.
 - **Sound: what only a running game can settle** (`FORMAT.md` F44, §5f). `b1/b103.HOP` still
   holds 4.88 MB of in-RAM sound as ADPCM, above retail's heaviest 4.27 MB; `SNDS` is assumed to
   stream rather than load.
-- **Cutscenes keep the mod's chunk grid** (`FORMAT.md` F60): 0.65 s where retail cuts 0.836 s.
-  The emitted buffers stay under retail's largest, but whether the Xbox engine accepts another
-  grid is for the run; so are the 20 JDelta models whose scattered values differ from retail's
-  (F62).
-- **Size.** The package is 2.504 GiB against retail's 1.727 — the sound as PCM (cutscenes
+- **Cutscenes are re-cut on retail's grid** (`FORMAT.md` F72): tracks evaluate as the source
+  within quantization, but the chunks are 3–5% larger than retail's (extra Anim keys) and the
+  20 JDelta models whose values differ from retail's (F62) are still for the run to judge.
+- **Size.** The package is 2.447 GiB against retail's 1.727 — the sound as PCM (cutscenes
   included) is most of the difference. The HDD has room for it (the user, 2026-09-24); whether
   the game runs well at that size is for the run.
 - **The video has never played on an Xbox.** The mod's own videos (shorter logos, its demo, a
