@@ -35,6 +35,10 @@ GAME_ROOT = r"E:\Downloads\Nickelodeon SpongeBob SquarePants - Battle for Bikini
 MOD_ROOT = os.path.join(GAME_ROOT, "Battle for Bikini Bottom DELUXE [1.0.3]", "files")
 WORKDIR = r"E:\Downloads\BFBB-DELUXE-Xbox-Port"
 LEDGER = os.path.join(WORKDIR, "ledger.jsonl")
+# F75: the retail GameCube disc the mod lies over (GQPE78 rev 0), read-only - the proof that
+# a mod asset is still the GameCube original.
+GC_ISO = (r"E:\Downloads\GAMECUBE Nickelodeon SpongeBob SquarePants in - Battle for Bikini Bottom "
+          r"(USA)\Nickelodeon SpongeBob SquarePants in - Battle for Bikini Bottom (USA).iso")
 
 # Phase 1 (convert). Output and the driver live under WORKDIR, never under GAME_ROOT:
 # walk_archives would otherwise index converted output as a third tree.
@@ -5573,6 +5577,11 @@ def rwtx_verb(recs, args):
     n_occ = n_ok = n_empty = 0
     src_bytes = out_bytes = 0
     targets, refused = Counter(), Counter()
+    # F75: platform art the mod left as the GameCube original leaves as the Xbox original.
+    platform, pcensus, between = platform_textures()
+    print("rwtx: F75 " + ", ".join(f"{k} {v}" for k, v in pcensus.most_common()))
+    for rel, name, err in between:
+        print(f"  ? {rel}: {name}: error {err:.1f}, between the same art and other art - kept")
 
     for r in sorted(recs.values(), key=lambda x: (x["rel"],)):
         if r["tree"] != "mod" or not is_valid(r):
@@ -5605,6 +5614,8 @@ def rwtx_verb(recs, args):
                 continue
 
             new, note = got
+            if (rel, e["id"]) in platform:
+                new, note = platform[(rel, e["id"])], "xbox-original"
             n_ok += 1
             src_bytes += len(raw)
             out_bytes += len(new)
@@ -5616,9 +5627,11 @@ def rwtx_verb(recs, args):
                 # The half of the oracle retail cannot confound: the output, decoded,
                 # must be the source, decoded - texel for texel, on every level it
                 # carries. Retail's twin can be another version; the source cannot.
+                # (Not the Xbox originals: other art by construction, F75.)
                 back = xbox_rwtx_body(new)
-                if back is None or any(gc_level_rgba(body, i) != xbox_level_rgba(back, i)
-                                       for i in range(back["mips"])):
+                if note != "xbox-original" and (
+                        back is None or any(gc_level_rgba(body, i) != xbox_level_rgba(back, i)
+                                            for i in range(back["mips"]))):
                     roundtrip_bad[note] += 1
             if emit:
                 sub = os.path.join(emit, rel.replace("/", os.sep))
@@ -5648,12 +5661,24 @@ def rwtx_verb(recs, args):
 
     if args.oracle:
         print()
+        n_rt = n_ok - targets["xbox-original"]
         print(f"round trip (output decoded == source decoded, every level): "
-              f"{n_ok - sum(roundtrip_bad.values())} of {n_ok} exact"
-              + "".join(f"; {k} {v} not" for k, v in roundtrip_bad.most_common()))
+              f"{n_rt - sum(roundtrip_bad.values())} of {n_rt} exact"
+              + "".join(f"; {k} {v} not" for k, v in roundtrip_bad.most_common())
+              + f" ({targets['xbox-original']} Xbox originals, F75, not the source by design)")
         rwtx_oracle(recs, made)
 
+    # F75: the talk glyph's model rides with its texture - one platform pair, one index (the
+    # driver's type gate is one set over every index, Model included).
+    models = platform_models()
+    print(f"rwtx: F75 {len(models)} MODL as the Xbox original (the talk glyph)")
     if emit:
+        for (rel, aid), new in sorted(models.items()):
+            sub = os.path.join(emit, rel.replace("/", os.sep))
+            os.makedirs(sub, exist_ok=True)
+            with open(os.path.join(sub, f"{aid}.modl.bin"), "wb") as fh:
+                fh.write(new)
+            index.append((rel, str(aid), sub[len(emit) + 1:] + os.sep + f"{aid}.modl.bin"))
         with open(os.path.join(emit, "index.tsv"), "w", encoding="utf-8") as fh:
             fh.write("mod_rel\tasset_id\tpayload\n")
             for row in index:
@@ -7094,20 +7119,87 @@ def selftest():
     defs = {e["name"]: text_body(payload(font, e["off"], e["size"]), ">")
             for e in parse_ahdr(font) if e["name"] == "location_color"}
     got = text_expand(b"{i:location_color}Original Socks{i:keyword}", defs)
-    # out/ holds IP's TEXT where nothing is inlined and `text --emit`'s where something is:
-    # one writer must reproduce both, the source's characters expanded or not.
+    # out/ holds IP's TEXT where nothing changes and `text --emit`'s where something does:
+    # one writer must reproduce both - the source's characters, or F75's Xbox original,
+    # expanded or not.
+    psubs, _pcensus, _prefused = platform_texts()
     oe = {e["id"]: e for e in parse_ahdr(out)}
     se = [e for e in parse_ahdr(src) if e["type"] == "TEXT"]
-    same = inlined = 0
+    same = inlined = xboxed = 0
     for e in se:
         s = text_body(payload(src, e["off"], e["size"]), ">")
-        t = text_expand(s, defs)
+        x = psubs.get((rel, e["id"]), s)
+        t = text_expand(x, defs)
         same += text_to_xbox(t) == payload(out, oe[e["id"]]["off"], oe[e["id"]]["size"])
-        inlined += t != s
-    ok = (same == len(se) > 100 and inlined > 0
+        inlined += t != x
+        xboxed += x != s
+    ok = (same == len(se) > 100 and inlined > 0 and xboxed > 0
           and got == b"{red=0}{blue=.5}{green=0}Original Socks{i:keyword}")
     print(f"  [{'ok' if ok else 'FAIL'}] TEXT to Xbox, {rel}: {same} of {len(se)} = out/'s bytes "
-          f"({len(se) - inlined} IP's, {inlined} inlined); {got[:40]!r}")
+          f"({xboxed} Xbox originals, {inlined} inlined); {got[:40]!r}")
+    bad += 0 if ok else 1
+
+    # F75: the GameCube retail disc, read through its FST - the originals the mod lies over.
+    gc = gc_iso_archives()
+    font_gc = gc_iso_read("font.HIP")
+    ok = (len(gc) == 132 and parse_chunks(font_gc)["pcnt"] == len(parse_ahdr(font_gc))
+          and texts_of(font_gc, ">")["button_picture_02"] == texts_of(font, ">")["button_picture_02"])
+    print(f"  [{'ok' if ok else 'FAIL'}] GameCube disc: {len(gc)} archives; font.HIP parses to its "
+          f"PCNT; the mod's button_picture_02 is its GameCube original")
+    bad += 0 if ok else 1
+    # F75: a TEXT the mod ships as the GameCube original leaves as the Xbox original where
+    # that differs - the button definitions, the Xbox wording; a mod-new one never.
+    with open(os.path.join(GAME_ROOT, "font.HIP"), "rb") as fh:
+        xfont = texts_of(fh.read(), "<")
+    subs = {k: v for k, v in psubs.items() if k[0] == "font.HIP"}
+    ids = {e["name"]: e["id"] for e in parse_ahdr(font)}
+    want = ("button_picture_02", "ui_cancel", "text_mem_card_no_space")
+    ok = (all(subs.get(("font.HIP", ids[n])) == xfont[n] != texts_of(font, ">")[n] for n in want)
+          and ("font.HIP", ids["location_color"]) not in subs)
+    print(f"  [{'ok' if ok else 'FAIL'}] platform TEXT, font.HIP: {len(subs)} as the Xbox original "
+          f"(button_picture_02, ui_cancel, text_mem_card_no_space); location_color (the mod's) kept")
+    bad += 0 if ok else 1
+    # F75: a definition whose Xbox original adds words ("{i:button_picture_05} Trigger") stays
+    # the GameCube form - the icon alone, which the mod's own widgets and texts were laid out
+    # for (SWITCH_MODE_UIF_* show it by id); retail's sentences get the Xbox form written out.
+    with open(os.path.join(MOD_ROOT, "mn/mnu4.HIP"), "rb") as fh:
+        m4 = {e["name"]: e["id"] for e in parse_ahdr(fh.read())}
+    with open(os.path.join(MOD_ROOT, "boot.HIP"), "rb") as fh:
+        mb = {e["name"]: e["id"] for e in parse_ahdr(fh.read())}
+    bus = psubs.get(("mn/mnu4.HIP", m4["MNU4 BUSSTOP TXT"]), b"")
+    ok = (("boot.HIP", mb["button_exitlevel_text"]) not in psubs
+          and ("mn/mnu4.HIP", m4["DISABLE_CC_TEXT"]) not in psubs
+          and bus == b"Pull the {i:button_picture_05} Trigger to switch characters")
+    print(f"  [{'ok' if ok else 'FAIL'}] platform TEXT, worded definitions: button_exitlevel_text keeps "
+          f"the GameCube form (the icon); retail's MNU4 BUSSTOP TXT reads {bus[:42]!r}")
+    bad += 0 if ok else 1
+    # F75 for RWTX: the button art (same size, decoded far from the GameCube's) leaves as the
+    # Xbox original; the same art (rope, error 9.6) keeps its transcode; the talk glyph's
+    # Btn_gc_r leaves as retail's Btn_xb_r, byte for byte (its asset name is the model's).
+    tsubs, tcensus, _between = platform_textures(["font.HIP", "boot.HIP"])
+    with open(os.path.join(GAME_ROOT, "font.HIP"), "rb") as fh:
+        xrw = rwtx_of(fh.read(), "<")
+    with open(os.path.join(GAME_ROOT, "boot.HIP"), "rb") as fh:
+        xboot = rwtx_of(fh.read(), "<")
+    with open(os.path.join(MOD_ROOT, "boot.HIP"), "rb") as fh:
+        mboot = {e["name"]: e["id"] for e in parse_ahdr(fh.read())}
+    btn = tsubs.get(("boot.HIP", mboot["Btn_gc_r.RW3"]), b"")
+    ok = (tsubs.get(("font.HIP", ids["pad_button2"])) == xrw["pad_button2"]
+          and ("boot.HIP", mboot["rope"]) not in tsubs and btn == xboot["Btn_xb_r.RW3"])
+    print(f"  [{'ok' if ok else 'FAIL'}] platform RWTX, font.HIP + boot.HIP: {len(tsubs)} as the Xbox "
+          f"original (pad_button2; Btn_gc_r as retail's Btn_xb_r); rope's same art kept")
+    bad += 0 if ok else 1
+    # F75: the talk glyph's model is platform content too - the GameCube's shape is its art's
+    # (a half disc) - so it leaves as retail's, naming the texture by the mod's asset name.
+    msubs = platform_models(["boot.HIP"])
+    with open(os.path.join(GAME_ROOT, "boot.HIP"), "rb") as fh:
+        xd = fh.read()
+    xm = {e["name"]: payload(xd, e["off"], e["size"]) for e in parse_ahdr(xd) if e["type"] == "MODL"}
+    glyph = msubs.get(("boot.HIP", mboot["fx_glyph_talk"]), b"")
+    ok = (glyph.replace(b"Btn_gc_r", b"Btn_xb_r") == xm["fx_glyph_talk"] and b"Btn_xb_r" not in glyph
+          and ("boot.HIP", mboot["fx_glyph_talkother"]) in msubs and len(msubs) == 2)
+    print(f"  [{'ok' if ok else 'FAIL'}] platform MODL, boot.HIP: fx_glyph_talk and talkother as retail's, "
+          f"their texture named Btn_gc_r")
     bad += 0 if ok else 1
 
     # Phase 3 item 4b: the XMV container, read and rebuilt from its parts alone - every
@@ -7421,12 +7513,19 @@ def text_verb(recs, args):
     print(f"text: {len(defs)} includes only font.HIP defines: " +
           ", ".join(f"{n} = {s.decode('latin-1')!r}" for n, s in defs.items()))
     rels = sorted(r["rel"] for r in recs.values() if r["tree"] == "mod" and is_valid(r))
+    # F75 first: a TEXT the mod left as the GameCube original becomes the Xbox original
+    # where that differs; F71's inlining then runs on whichever characters leave.
+    subs, census, refused = platform_texts()
+    print("text: F75 " + ", ".join(f"{k} {v}" for k, v in census.most_common())
+          + f"; refused {len(refused)}")
+    for rel, name, why in refused:
+        print(f"  ! {rel}: {name}: {why}")
     index = []
     for rel in rels:
         _d, es = _entries_of(MOD_ROOT, rel, ("TEXT",))
         for e, b in es:
             s = text_body(b, ">")
-            t = text_expand(s, defs)
+            t = text_expand(subs.get((rel, e["id"]), s), defs)
             if t != s:
                 index.append((rel, e["id"], text_to_xbox(t)))
     by_rel = Counter(rel for rel, _a, _o in index)
@@ -7445,6 +7544,250 @@ def text_verb(recs, args):
                 fh.write(f"{rel}\t{aid}\t{name}\n")
         print(f"text --emit: {len(index)} TEXTs -> {emit}")
     return 0
+
+
+# -------------------------------------------------------------- platform
+# F75. An asset the mod ships as the GameCube original, where the Xbox original differs, is
+# platform content - button art and definitions, the talk glyph, Xbox wording - and leaves as
+# the Xbox original. The GameCube disc is what proves the mod left it untouched.
+
+_GC_ISO_FST = None
+
+
+def gc_iso_archives():
+    """{rel: (offset, size)} of every .HIP/.HOP on the GameCube disc, from its FST (the
+    disc header's FST offset at 0x424; 12-byte entries, flag byte + name offset, a directory's
+    third word its end index)."""
+    global _GC_ISO_FST
+    if _GC_ISO_FST is None:
+        with open(GC_ISO, "rb") as fh:
+            fst_off, fst_size = struct.unpack_from(">II", fh.read(0x440), 0x424)
+            fh.seek(fst_off)
+            fst = fh.read(fst_size)
+        n = struct.unpack_from(">I", fst, 8)[0]
+        names, files = 12 * n, {}
+
+        def walk(i, end, path):
+            while i < end:
+                w0, off, size = struct.unpack_from(">III", fst, 12 * i)
+                name = fst[names + (w0 & 0xFFFFFF):].split(b"\0")[0].decode("latin-1")
+                if w0 >> 24:
+                    walk(i + 1, size, path + name + "/")
+                    i = size
+                else:
+                    if name.upper().endswith((".HIP", ".HOP")) and size:
+                        files[path + name] = (off, size)
+                    i += 1
+        walk(1, n, "")
+        _GC_ISO_FST = files
+    return _GC_ISO_FST
+
+
+def gc_iso_read(rel):
+    """The GameCube original of rel's bytes, or None when the disc has no such archive."""
+    at = {r.lower(): v for r, v in gc_iso_archives().items()}.get(rel.lower())
+    if at is None:
+        return None
+    with open(GC_ISO, "rb") as fh:
+        fh.seek(at[0])
+        return fh.read(at[1])
+
+
+def texts_of(data, en):
+    """{name: characters} of an archive's TEXTs (a name repeated keeps its last)."""
+    return {e["name"]: text_body(payload(data, e["off"], e["size"]), en)
+            for e in parse_ahdr(data) if e["type"] == "TEXT"}
+
+
+def platform_original(gc, xb, rel, name, value, xname=None):
+    """(Xbox original or None, class) of the mod's `value` under `name` in `rel`, over the
+    original trees {rel: {name: value}}. The GameCube original is the same rel's; where the
+    mod's archive is not on the disc, the archives whose original *is* `value` (a name can
+    carry two versions across the disc - the mod's copy is one of them). The Xbox original
+    is those archives' (the same rel's first), else the one every Xbox archive agrees on.
+    Classes: xbox-original, same, mod-new, mod-edited, gc-only, xbox-ambiguous. `xname` is
+    the Xbox original's name where the platforms name it apart (PLATFORM_PAIRS)."""
+    xname = xname or name
+    here = gc.get(rel.lower(), {})
+    if name in here:
+        if here[name] != value:
+            return None, "mod-edited"
+        from_rels = [rel.lower()]
+    else:
+        from_rels = [r for r, t in gc.items() if t.get(name) == value]
+        if not from_rels:
+            return None, "mod-edited" if any(name in t for t in gc.values()) else "mod-new"
+    xs = Counter(xb[r][xname] for r in from_rels if xname in xb.get(r, {}))
+    if not xs:
+        xs = Counter(t[xname] for t in xb.values() if xname in t)
+        if not xs:
+            return None, "gc-only"
+    # One stale copy against the rest is retail's noise (b3/b301.HIP keeps an old
+    # button_picture_08 against 48 archives); anything less decisive is refused.
+    x, n = xs.most_common(1)[0]
+    if n < 0.9 * sum(xs.values()):
+        return None, "xbox-ambiguous"
+    return (None, "same") if x == value else (x, "xbox-original")
+
+
+def _original_trees(rels, kind):
+    """The GameCube and Xbox originals as {rel: {name: value}} of one kind of asset, over
+    rels (None: every archive of both). kind(data, en) -> {name: value}."""
+    want = None if rels is None else {r.lower() for r in rels}
+    gc = {}
+    for rel in gc_iso_archives():
+        if want is None or rel.lower() in want:
+            gc[rel.lower()] = kind(gc_iso_read(rel), ">")
+    xb = {}
+    for p, rel in walk_archives(GAME_ROOT, NOT_GAME):
+        if want is None or rel.lower() in want:
+            with open(p, "rb") as fh:
+                xb[rel.lower()] = kind(fh.read(), "<")
+    return gc, xb
+
+
+def platform_texts(rels=None):
+    """F75 for TEXT. ({(rel, assetID): the Xbox original's characters}, census Counter,
+    [(rel, name, why) refused]) over the mod's rels (None: all). Selected: the mod's
+    characters are its GameCube original's, and the Xbox original's differ. Refused: an
+    original that is ambiguous by name, or an Xbox original including a TEXT the mod
+    defines nowhere (it would draw empty, F71's class)."""
+    gc, xb = _original_trees(rels, texts_of)
+    mod = {}
+    for p, rel in walk_archives(MOD_ROOT):
+        if rels is None or rel in rels:
+            with open(p, "rb") as fh:
+                d = fh.read()
+            mod[rel] = [(e, text_body(payload(d, e["off"], e["size"]), ">"))
+                        for e in parse_ahdr(d) if e["type"] == "TEXT"]
+    defined = {e["name"] for es in mod.values() for e, _s in es}
+    subs, census, refused, worded = {}, Counter(), [], defaultdict(set)
+    include = re.compile(rb"\{(?:i|insert):([^}]*)\}")
+    words = lambda t: re.sub(rb"\{[^}]*\}", b"", t).strip()
+    included = set()
+    for rel, es in sorted(mod.items()):
+        for e, s in es:
+            included.update(m.decode("latin-1") for m in include.findall(s))
+            x, why = platform_original(gc, xb, rel, e["name"], s)
+            if x is None:
+                census[why] += 1
+                continue
+            missing = {m.decode("latin-1") for m in re.findall(rb"\{i:([^}]*)\}", x)} - defined
+            if missing:
+                refused.append((rel, e["name"], "includes " + ", ".join(sorted(missing))))
+                continue
+            subs[(rel, e["id"], e["name"])] = x
+            if words(x) != words(s):
+                worded[e["name"]].add(x)
+    # A definition - a TEXT other TEXTs include - whose Xbox original adds words
+    # ("{i:button_picture_05} Trigger", "Start") stays the GameCube form, the icon alone: the
+    # mod's own widgets and texts were laid out for it (SWITCH_MODE_UIF_* show one by id, the
+    # pause menu's Checkpoint Challenge line opens with one). Retail's sentences, written
+    # around the words ("Pull the ... to read"), get the Xbox form written out in place.
+    worded = {n: v.pop() for n, v in worded.items() if n in included and len(v) == 1}
+    expand = lambda t: include.sub(lambda m: worded.get(m.group(1).decode("latin-1"), m.group(0)), t)
+    out = {}
+    for (rel, aid, name), x in subs.items():
+        if name in worded:
+            census["worded definition, GameCube form"] += 1
+            continue
+        out[(rel, aid)] = expand(x)
+        census["xbox-original"] += 1
+    return out, census, refused
+
+
+def rwtx_of(data, en):
+    """{name: payload} of an archive's RWTX assets (a name repeated keeps its last)."""
+    return {e["name"]: payload(data, e["off"], e["size"])
+            for e in parse_ahdr(data) if e["type"] == "RWTX"}
+
+
+# F75. Decoded GameCube original vs Xbox original, at level 0: the same art reads <= 13.1,
+# the button art >= 59.8 (font.HIP, boot.HIP, the menus); between the two is reported.
+PLATFORM_ART_ERR, PLATFORM_ART_SAME = 40, 20
+# Textures the platforms name apart, mod name -> Xbox name: the talk glyph's model
+# (fx_glyph_talk, fx_glyph_talkother) names Btn_gc_r on GameCube, Btn_xb_r on Xbox. A model
+# finds its texture by the RWTX asset's name - retail's Btn_xb_r payload names nothing (an
+# empty name field) - so retail's payload leaves as is under the mod's asset name.
+PLATFORM_PAIRS = {"Btn_gc_r.RW3": "Btn_xb_r.RW3"}
+
+
+def models_of(data, en):
+    """{name: payload} of an archive's MODL assets (a name repeated keeps its last)."""
+    return {e["name"]: payload(data, e["off"], e["size"])
+            for e in parse_ahdr(data) if e["type"] == "MODL"}
+
+
+def platform_models(rels=None):
+    """F75 for MODL: {(rel, assetID): the Xbox original's payload} for each model the mod
+    ships as its GameCube original that names a PLATFORM_PAIRS texture - its shape is that
+    art's (the talk glyph: a half disc on GameCube) - with the Xbox texture's name in it
+    swapped for the mod's asset name (same length), which is how a model finds its texture."""
+    refs = {g[:-4].encode(): x[:-4].encode() for g, x in PLATFORM_PAIRS.items()}
+    gc, xb = _original_trees(rels, models_of)
+    subs = {}
+    for p, rel in walk_archives(MOD_ROOT):
+        if rels is not None and rel not in rels:
+            continue
+        with open(p, "rb") as fh:
+            d = fh.read()
+        for e in parse_ahdr(d):
+            if e["type"] != "MODL":
+                continue
+            raw = payload(d, e["off"], e["size"])
+            pair = [(g, x) for g, x in refs.items() if g + b"\0" in raw]
+            if len(pair) != 1:
+                continue
+            g, xname = pair[0]
+            x, _why = platform_original(gc, xb, rel, e["name"], raw)
+            if x is not None and x.count(xname) == 1 and len(g) == len(xname):
+                subs[(rel, e["id"])] = x.replace(xname, g)
+    return subs
+
+
+def platform_textures(rels=None):
+    """F75 for RWTX. ({(rel, assetID): the Xbox original's payload}, census Counter,
+    [(rel, name, error) between the thresholds]) over the mod's rels (None: all). Selected:
+    the mod's payload is its GameCube original's and the Xbox original is other art - the
+    same size, decoded `rgba_error` above PLATFORM_ART_ERR - or a PLATFORM_PAIRS name."""
+    gc, xb = _original_trees(rels, rwtx_of)
+    subs, census, between, errs = {}, Counter(), [], {}
+    for p, rel in walk_archives(MOD_ROOT):
+        if rels is not None and rel not in rels:
+            continue
+        with open(p, "rb") as fh:
+            d = fh.read()
+        for e in parse_ahdr(d):
+            if e["type"] != "RWTX" or not e["size"]:
+                continue
+            raw = payload(d, e["off"], e["size"])
+            pair = PLATFORM_PAIRS.get(e["name"])
+            x, why = platform_original(gc, xb, rel, e["name"], raw, pair)
+            if x is None:
+                census[why] += 1
+                continue
+            if pair:
+                subs[(rel, e["id"])] = x
+                census["xbox-original"] += 1
+                continue
+            key = (raw, x)
+            if key not in errs:
+                g, xx = gc_rwtx_body(raw), xbox_rwtx_body(x)
+                errs[key] = ("undecodable" if g is None or xx is None else
+                             "resized" if (g["w"], g["h"]) != (xx["w"], xx["h"]) else
+                             rgba_error(gc_level_rgba(g, 0), xbox_level_rgba(xx, 0)))
+            err = errs[key]
+            if isinstance(err, str) or err is None:
+                census[err or "invisible"] += 1
+            elif err > PLATFORM_ART_ERR:
+                subs[(rel, e["id"])] = x
+                census["xbox-original"] += 1
+            elif err > PLATFORM_ART_SAME:
+                between.append((rel, e["name"], err))
+                census["between"] += 1
+            else:
+                census["same-art"] += 1
+    return subs, census, between
 
 
 # ------------------------------------------------------------------ package
