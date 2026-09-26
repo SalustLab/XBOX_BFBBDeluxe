@@ -7070,7 +7070,8 @@ def selftest():
     diff = [i for i in range(len(raw)) if raw[i] != got[i]] if len(got) == len(raw) else None
     cave = [i for i in range(0xA24, 0x1000) if got[i]]
     want = [0x108, 0x109, *cave, *range(0x8B47, 0x8B5F), *range(0x91A9, 0x91B0), *range(0x3744B, 0x37451),
-            0x10674D, *range(0x10674F, 0x106754), 0x1067A6, *range(0x1067A8, 0x1067AD), 0x1A747A]
+            0x10674D, *range(0x10674F, 0x106754), 0x1067A6, *range(0x1067A8, 0x1067AD), 0x1A747A,
+            *range(0xF4380, 0xF4387), *range(0xF4670, 0xF4678), *range(0x16359C, 0x1635A1), *range(0x100E35, 0x100E3A)]
     ok = (diff == sorted(want) and (raw[0x1A747A], got[0x1A747A]) == (0x7D, 0xEB)
           and got[0x10674D:0x106754] == got[0x1067A6:0x1067AD] == bytes.fromhex("8b009090909090"))
     try:
@@ -7106,6 +7107,54 @@ def selftest():
           and got[0x8B47:0x8B53] == bytes.fromhex("8b0683f8017705a3a88e3500"))
     print(f"  [{'ok' if ok else 'FAIL'}] xbe sound mode: SNDMOD_SET stores gSnd.stereo (0 or 1), "
           f"as the GameCube's iSndStereo - the mod's Checkpoint Challenge state")
+    bad += 0 if ok else 1
+    # F76: the bloom's per-scene strength (0x104380) enters the hook, whose table gives every
+    # scene the mod adds its retail world's value - and no retail scene a row.
+    at = 0x104380 - 0x10000
+    rows = [struct.unpack_from("<4sf", got, a) for a in range(XBE_BLOOM_AT + len(XBE_BLOOM_HOOK), 0x1000, 8)]
+    rows = {s[::-1].decode(): round(f, 3) for s, f in rows[:[s for s, _f in rows].index(b"\0" * 4)]}
+    new = mod_new_scenes()
+    ok = (got[at] == 0xE9 and at + 5 + struct.unpack_from("<i", got, at + 1)[0] == XBE_BLOOM_AT
+          and got[at + 5:at + 7] == b"\x90\x90" and raw[at:at + 7] == bytes.fromhex("a1005e2a008b00")
+          and got[XBE_BLOOM_AT:XBE_BLOOM_AT + len(XBE_BLOOM_HOOK)] == XBE_BLOOM_HOOK
+          and set(rows) == new and len(new) == 65
+          and all(rows[s] == round(bloom_strength(s), 3) for s in new)
+          and (rows["DB07"], rows["DBC2"], rows["JFC1"], rows["EX21"]) == (0.0, 0.5, 0.3, 0.5))
+    print(f"  [{'ok' if ok else 'FAIL'}] xbe bloom: {len(rows)} scenes the mod adds take their "
+          f"world's retail strength (retail's table sends them to 1.0, its maximum)")
+    bad += 0 if ok else 1
+    # F77: every scene's setup (0x104670 - called by both loaders before setup_entrails and by
+    # the menu's load, which never runs it) enters the hook, which empties the entrail table.
+    call = lambda va: got[va - 0x10000] == 0xE8 and va + 5 + struct.unpack_from("<i", got, va - 0x10000 + 1)[0]
+    at = 0x104670 - 0x10000
+    ok = (got[at] == 0xE9 and at + 5 + struct.unpack_from("<i", got, at + 1)[0] == XBE_ENTRAIL_AT
+          and got[at + 5:at + 8] == b"\x90\x90\x90" and raw[at:at + 8] == bytes.fromhex("83ec38538b5c2440")
+          and got[XBE_ENTRAIL_AT:XBE_ENTRAIL_AT + len(XBE_ENTRAIL_HOOK)] == XBE_ENTRAIL_HOOK
+          and call(0x605AC) == call(0x70CD8) == 0x104670
+          and (call(0x620F4), call(0x62103), call(0x7017A), call(0x7017F)) == (0x60550, 0x60750) * 2)
+    print(f"  [{'ok' if ok else 'FAIL'}] xbe entrails: every scene's setup empties the entrail table, "
+          f"or the menu updates the last scene's freed platforms (the quit freeze)")
+    bad += 0 if ok else 1
+    # F78: the sound-bank sweep at scene setup (0x173560: for bank [edi], name = its asset's name,
+    # strstr(name, "MNU5")) enters the hook, which drops a bank whose asset has no name left.
+    at = 0x17359C - 0x10000
+    ok = (got[at] == 0xE9 and at + 5 + struct.unpack_from("<i", got, at + 1)[0] == XBE_SNDBANK_AT
+          and raw[at:at + 5] == bytes.fromhex("687cd32600")
+          and raw[0x173580 - 0x10000:0x173587 - 0x10000] == bytes.fromhex("8b34bd48053700")
+          and raw[0x1735AC - 0x10000:0x1735B2 - 0x10000] == bytes.fromhex("0f8595000000")
+          and got[XBE_SNDBANK_AT:XBE_SNDBANK_AT + len(XBE_SNDBANK_HOOK)] == XBE_SNDBANK_HOOK)
+    print(f"  [{'ok' if ok else 'FAIL'}] xbe sound banks: the setup sweep drops a bank whose archive is gone "
+          f"(a scene with sounds in its HIP and its HOP leaks one - retail has none, the mod 6)")
+    bad += 0 if ok else 1
+    # F79: ztextbox::load's backdrop lookup (0x110e30 -> xSTFindAsset 0x163a10) enters the hook,
+    # which leaves the backdrop texture 0 (zeroed at 0x110e21) when the asset is not there.
+    at = 0x110E35 - 0x10000
+    ok = (got[at] == 0xE9 and at + 5 + struct.unpack_from("<i", got, at + 1)[0] == XBE_TEXTBOX_AT
+          and raw[at - 7:at + 11] == bytes.fromhex("5350e8db2b05008b1083c4088996cc000000")
+          and raw[0x110E21 - 0x10000:0x110E27 - 0x10000] == bytes.fromhex("899ecc000000")
+          and got[XBE_TEXTBOX_AT:XBE_TEXTBOX_AT + len(XBE_TEXTBOX_HOOK)] == XBE_TEXTBOX_HOOK)
+    print(f"  [{'ok' if ok else 'FAIL'}] xbe text box: a backdrop texture that is not there stays 0 "
+          f"(hbc1's two text boxes name one no archive defines; the GameCube reads address 0)")
     bad += 0 if ok else 1
     # F71: the Xbox resolves no {i:name} include defined only in font.HIP, so `text --emit`
     # writes those includes out inline. Its writer is IP's AssetTEXT, byte for byte.
@@ -7815,6 +7864,10 @@ NOT_PACKAGED = (
 # F73: GivePowerUp's store `PowerUp[(S32)param] = 1` (unbounded, as on the GameCube) calls
 # the cave instead - in the player's event callback (0x47444, `bl` = its return value 1)
 # and in 0x18D40's, the other handler of event 0x101.
+XBE_BLOOM_AT = 0xB00      # F76: after the GivePowerUp cave's table; its (scene, strength) rows follow it
+XBE_ENTRAIL_AT = 0xD80    # F77: after the bloom rows
+XBE_SNDBANK_AT = 0xDA0    # F78: after the entrail hook
+XBE_TEXTBOX_AT = 0xDD0    # F79: after the sound-bank hook
 XBE_PATCHES = (
     ("media check", "e8cafdffff85c07d", "e8cafdffff85c0eb"),
     ("zUIFont Visible text id", "85c08b7424147410d900e81c6f0a00", "85c08b74241474108b009090909090"),
@@ -7827,7 +7880,78 @@ XBE_PATCHES = (
     # as the GameCube does, then report it through SNDMOD_GET's case (0x18B37).
     ("sound mode set", "85ff0f84340100008b15a88e350089175fb8010000005ec3",
      "8b0683f8017705a3a88e350085ff74e8ebdecccccccccccc"),
+    # F76: the bloom's strength is set per scene by a compare tree over retail's ids
+    # (0x104380 -> 0x381c28; 0x172142 blends a 160x120 target at strength*255) whose default
+    # is 1.0, its maximum - every scene the mod adds. Enter XBE_BLOOM_HOOK first.
+    ("bloom by scene", "a1005e2a008b003d38304248",
+     "e9" + struct.pack("<i", XBE_BLOOM_AT - (0x104380 - 0x10000 + 5)).hex() + "90903d38304248"),
+    # F77: zFX's entrails - particles bound to hovering_platform_wheel_bind and
+    # plat_support_double_bind - live in a table (0x297c68, count 0x3729c0) that only
+    # setup_entrails (0x60020, in the loaders after this setup) writes; no scene exit empties
+    # it, and the menu's load never rebuilds it. So MNU3 updates the last scene's freed
+    # platforms and faults once their memory is reused (a quit from db07: `entity->model` read
+    # 0x3F76E628, a float). Every scene's setup (0x104670) enters XBE_ENTRAIL_HOOK first.
+    ("entrails at scene setup", "83ec38538b5c2440558b6c2448",
+     "e9" + struct.pack("<i", XBE_ENTRAIL_AT - (0x104670 - 0x10000 + 5)).hex() + "909090558b6c2448"),
+    # F78: the Xbox keeps a list of loaded sound banks (0x370548, count 0x381c30), one per
+    # archive's sounds, and at every scene setup sweeps it (0x173560): each bank's asset name,
+    # strstr(name, "MNU5"), then re-reads the bank's file by that name. A retail scene has
+    # sounds in its HOP only; a mod scene with sounds in its HIP *and* its HOP (dbc2-5, ex03,
+    # ex05) leaks one bank past its exit, whose asset is gone: the name is NULL and strstr
+    # faults (the quit from dbc2). XBE_SNDBANK_HOOK drops such a bank from the list instead.
+    ("sound bank of a gone archive", "8be8687cd3260055e859910400",
+     "8be8e9" + struct.pack("<i", XBE_SNDBANK_AT - (0x17359C - 0x10000 + 5)).hex() + "55e859910400"),
+    # F79: ztextbox::load looks its backdrop texture up (xSTFindAsset) and reads the result with
+    # no NULL check, as the GameCube does - where a read of address 0 does not fault. hbc1's two
+    # text boxes (SHADYSHOALSTIMER_TXBX_01, TIMER_TEXTBOX0) name 0x8A67FA81, which no archive
+    # defines (the load into hbc1 froze). XBE_TEXTBOX_HOOK leaves the texture 0 instead.
+    ("text box backdrop not there", "5350e8db2b05008b1083c4088996cc000000",
+     "5350e8db2b0500e9" + struct.pack("<i", XBE_TEXTBOX_AT - (0x110E35 - 0x10000 + 5)).hex() + "8996cc000000"),
 )
+
+# F76: each world's retail bloom strength - the median (high) of its retail scenes' values in
+# the xbe's tree (tmp/tools/bloom.py evaluates it) - for the scenes the mod adds to it. EX has
+# no retail world: the median of all 54 retail levels (None). The user's decision, 2026-09-25.
+XBE_BLOOM_WORLD = {"B1": 0.5, "B2": 0.15, "B3": 0.7, "BB": 0.3, "BC": 0.15, "DB": 0.5, "GL": 0.3,
+                   "GY": 0.7, "HB": 0.5, "JF": 0.3, "KF": 0.8, "RB": 0.5, "SM": 0.15, None: 0.5}
+# A white world blinds at its world's strength, as retail's snow would (SM02/SM03 get 0): set by
+# eye in the run against Dolphin (the user, 2026-09-25 - DB07's paper blinding at 0.5, "way
+# better" at 0.10, left at 0 like the snow).
+XBE_BLOOM_SCENE = {"DB07": 0.0}
+
+
+def bloom_strength(scene):
+    """F76: the bloom strength the package gives a scene the mod adds."""
+    return XBE_BLOOM_SCENE.get(scene, XBE_BLOOM_WORLD.get(scene[:2], XBE_BLOOM_WORLD[None]))
+XBE_BLOOM_HOOK = bytes.fromhex(
+    "a1005e2a00" "8b00"                         # eax = the scene id (the two instructions replaced)
+    "56" "be" + struct.pack("<I", 0x10000 + XBE_BLOOM_AT + 45).hex() +   # push esi; esi = rows
+    "8b0e" "85c9" "7414" "39c1" "7405"          # next: ecx = id; jz 0 -> retail's; cmp; je found
+    "83c608" "ebf1"                             # esi += 8; jmp next
+    "8b4e04" "890d281c3800" "5e" "c3"           # found: [0x381c28] = strength; pop esi; ret
+    "5e" "e9" + struct.pack("<i", 0x104387 - (0x10000 + XBE_BLOOM_AT + 45)).hex())  # retail's tree
+XBE_TEXTBOX_HOOK = bytes.fromhex(
+    "83c408" "85c0"                             # pop the lookup's arguments; the asset found?
+    "0f84" + struct.pack("<i", 0x110E40 - (0x10000 + XBE_TEXTBOX_AT + 11)).hex() +   # no: texture stays 0
+    "8b10" "e9" + struct.pack("<i", 0x110E3A - (0x10000 + XBE_TEXTBOX_AT + 18)).hex())   # yes: as retail
+XBE_SNDBANK_HOOK = bytes.fromhex(
+    "85ed" "740a"                               # the bank's name (ebp): none -> drop it
+    "687cd32600" "e9" + struct.pack("<i", 0x1735A1 - (0x10000 + XBE_SNDBANK_AT + 14)).hex() +  # push "MNU5"; on
+    "83c408"                                    # drop: pop the name lookup's two arguments
+    "c704bd4805370000000000"                    # banks[edi] = NULL (the sweep and lookups skip it)
+    "e9" + struct.pack("<i", 0x173647 - (0x10000 + XBE_SNDBANK_AT + 33)).hex())   # the next bank
+XBE_ENTRAIL_HOOK = bytes.fromhex(
+    "c705c029370000000000"                      # the entrail count = 0
+    "83ec38" "53" "8b5c2440"                    # the setup's first 8 bytes, as they were
+    "e9" + struct.pack("<i", 0x104678 - (0x10000 + XBE_ENTRAIL_AT + 23)).hex())   # and on
+
+
+def mod_new_scenes():
+    """The scene ids (HIP stems) of the mod's tree that retail's does not have."""
+    stems = lambda root, skip=(): {os.path.basename(rel)[:-4].upper()
+                                   for _p, rel in walk_archives(root, skip)
+                                   if rel.upper().endswith(".HIP") and len(os.path.basename(rel)) == 8}
+    return stems(MOD_ROOT) - stems(GAME_ROOT, NOT_GAME)
 
 # F73: the mod pokes memory through GivePowerUp - an index past PowerUp[2] lands at a fixed
 # GameCube address: MaxHealth, cheat_mode, and three PowerPC instructions (Free Bubble Bowl
@@ -7866,7 +7990,7 @@ XBE_POKES_IGNORED = {972356: "boot.HIP ScenePrepare x254 - GameCube heap 0x804AE
 # The cave, in the header's zero tail (the loader maps SizeOfHeaders bytes at the base, and
 # this CPU has no NX): 0 and 1 stored as retail; else each table row (index, VA, byte) whose
 # index matches is written with CR0.WP lifted, as the GameCube's own write patches its code.
-XBE_CAVE_AT, XBE_CAVE_TABLE, XBE_HEADERS = 0xA30, 0x10A70, 0xB00
+XBE_CAVE_AT, XBE_CAVE_TABLE, XBE_HEADERS = 0xA30, 0x10A70, 0xE00
 XBE_CAVE = bytes.fromhex(
     "83f801" "7708" "c680fd472a0001" "c3"       # cmp eax, 1; ja +8; PowerUp[eax] = 1; ret
     "56" "be700a0100"                           # push esi; mov esi, XBE_CAVE_TABLE
@@ -7893,8 +8017,13 @@ def xbe_patch(raw):
     # F73's cave: retail's header ends at 0xA24 and its file is zeros up to .text.
     rows = b"".join(struct.pack("<iII", i, va, new) for i, va, _o, new, _w in XBE_POKES)
     cave_end = XBE_CAVE_TABLE - base + len(rows) + 12
+    # F76: the bloom hook and its rows, 0-terminated; the id is the u32 the engine compares.
+    bloom = XBE_BLOOM_HOOK + b"".join(
+        struct.pack("<If", int.from_bytes(s.encode(), "big"), bloom_strength(s))
+        for s in sorted(mod_new_scenes())) + bytes(8)
     if struct.unpack_from("<I", raw, 0x108)[0] != 0xA24 or any(raw[0xA24:text_at]) \
-            or XBE_CAVE_AT + len(XBE_CAVE) > XBE_CAVE_TABLE - base or cave_end > XBE_HEADERS:
+            or XBE_CAVE_AT + len(XBE_CAVE) > XBE_CAVE_TABLE - base or cave_end > XBE_BLOOM_AT \
+            or XBE_BLOOM_AT + len(bloom) > XBE_ENTRAIL_AT             or XBE_ENTRAIL_AT + len(XBE_ENTRAIL_HOOK) > XBE_SNDBANK_AT             or XBE_SNDBANK_AT + len(XBE_SNDBANK_HOOK) > XBE_TEXTBOX_AT             or XBE_TEXTBOX_AT + len(XBE_TEXTBOX_HOOK) > XBE_HEADERS or XBE_HEADERS > text_at:
         raise ValueError("xbe: the header's tail is not retail's zeros - no room for the cave")
     for _i, va, old, _new, what in XBE_POKES:
         if old is not None and raw[va - text_va + text_at] != old:
@@ -7902,6 +8031,10 @@ def xbe_patch(raw):
     struct.pack_into("<I", out, 0x108, XBE_HEADERS)
     out[XBE_CAVE_AT:XBE_CAVE_AT + len(XBE_CAVE)] = XBE_CAVE
     out[XBE_CAVE_TABLE - base:cave_end - 12] = rows
+    out[XBE_BLOOM_AT:XBE_BLOOM_AT + len(bloom)] = bloom
+    out[XBE_ENTRAIL_AT:XBE_ENTRAIL_AT + len(XBE_ENTRAIL_HOOK)] = XBE_ENTRAIL_HOOK
+    out[XBE_SNDBANK_AT:XBE_SNDBANK_AT + len(XBE_SNDBANK_HOOK)] = XBE_SNDBANK_HOOK
+    out[XBE_TEXTBOX_AT:XBE_TEXTBOX_AT + len(XBE_TEXTBOX_HOOK)] = XBE_TEXTBOX_HOOK
     for what, old, new in XBE_PATCHES:
         old, new = bytes.fromhex(old), bytes.fromhex(new)
         hits = []
