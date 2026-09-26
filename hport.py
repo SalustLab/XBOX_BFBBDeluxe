@@ -3422,10 +3422,15 @@ def _generic_skin(body, npos, order):
         + mats + gk["tail"], None
 
 
-def reencode_geometry(node):
+def reencode_geometry(node, twin=None):
     """(the Geometry node rebuilt generic, None), or (None, reason) - refuse, never
     guess. The native stub keeps retail's header (F55): its flags less the native
     bit, numTriangles, numMorphTargets and sphere are written as they are.
+
+    A stub with no display lists carries no vertex at all (db05 atomic 80, gl03 49),
+    and written empty the Xbox refuses its whole clump. It takes the vertices and
+    BinMesh of `twin`, retail's (buf, geometry) at its atomIndex, when that twin has
+    the stub's numTriangles, vertex count and mesh count; else it is refused.
 
     Vertices: one per distinct (position slot, matrix byte, value), in slot order
     - retail's own order wherever a geometry has no seams (F55); the matrix byte
@@ -3457,24 +3462,33 @@ def reencode_geometry(node):
         return None, "two UV sets"
     if gv["pidx"] is None:
         return None, "no positions"
-    if gv["verts"]:
-        for k, (name, want) in enumerate((("nrm", flags & 0x10), ("col", flags & 0x08),
-                                          ("uv", ntex)), 1):
-            if bool(want) != (gv["verts"][0][k] is not None):
-                return None, f"flags {flags:#x} disagree with attribute {name}"
     nmesh, = struct.unpack_from("<I", bm[2], 4)
     mats = [struct.unpack_from("<I", bm[2], 16 + 8 * k)[0] for k in range(nmesh)]
-
-    keys = [(p, gv["mtx"][k] if gv["mtx"] else 0, v)
-            for k, (p, v) in enumerate(zip(gv["pidx"], gv["verts"]))]
-    order = sorted(dict.fromkeys(keys), key=lambda key: key[0])   # stable: first seen
+    if gv["verts"]:
+        keys = [(p, gv["mtx"][k] if gv["mtx"] else 0, v)
+                for k, (p, v) in enumerate(zip(gv["pidx"], gv["verts"]))]
+        order = sorted(dict.fromkeys(keys), key=lambda key: key[0])   # stable: first seen
+        at = {key: i for i, key in enumerate(order)}
+        vi, gstrips = [at[key] for key in keys], gv["strips"]
+    else:
+        tv = rw_generic_vertices(*twin)[0] if twin else None
+        tm = binmesh_meshes(*twin) if tv else None
+        if tm is None or (ext and _child(ext[2], RW_SKIN_PLG)):
+            return None, "no display lists and no retail twin"
+        if (rw_geometry_header(*twin)[1], len(tv["verts"]), len(tm)) != (_nt, _npos, nmesh):
+            return None, "no display lists and a retail twin of another shape"
+        order = [(None, 0, v) for v in tv["verts"]]
+        vi, gstrips = list(range(len(order))), [[ix] for ix in tm]
+    if order:
+        for k, (name, want) in enumerate((("nrm", flags & 0x10), ("col", flags & 0x08),
+                                          ("uv", ntex)), 1):
+            if bool(want) != (order[0][2][k] is not None):
+                return None, f"flags {flags:#x} disagree with attribute {name}"
     if len(order) > 0xFFFF:
         return None, f"{len(order)} vertices"
-    at = {key: i for i, key in enumerate(order)}
-    vi = [at[key] for key in keys]
 
     tris, meshes = [], []
-    for strips, mat in zip(gv["strips"], mats):
+    for strips, mat in zip(gstrips, mats):
         us = [[vi[i] for i in s] for s in strips]
         for u in us:
             for k in range(len(u) - 2):
@@ -3515,20 +3529,20 @@ def reencode_geometry(node):
                                for n in kids]], None
 
 
-def reencode_clump(buf):
+def reencode_clump(buf, twins=None):
     """(the payload with every native Geometry rebuilt generic, None), or (None,
     reason) when any one of them is refused - an asset is converted whole or not
     at all. Everything else is written back as the mod has it, but for the one
     platform rule of F52: an atomic carrying MatEffects has Right-To-Render extra 2
     in retail (202 of 202) and in the mod's own generic models (69 of 69), where
-    the native export wrote 1."""
+    the native export wrote 1. `twins` is stub_twins' entry for this payload."""
     nodes = rw_tree(buf)
-    why = []
+    why, gi = [], iter(range(1 << 30))
 
     def walk(ns):
         for n in ns:
             if n[0] == RW_GEOMETRY:
-                new, w = reencode_geometry(n)
+                new, w = reencode_geometry(n, (twins or {}).get(next(gi)))
                 if w:
                     why.append(w)
                     return
@@ -3611,9 +3625,9 @@ def binmesh_total(buf, g):
     return struct.unpack_from("<I", buf, g["binmesh"] + 20)[0]
 
 
-def binmesh_indices(buf, g):
-    """A generic Geometry's BinMesh index lists, every mesh concatenated; None for a
-    native one, whose BinMesh carries counts only (F46)."""
+def binmesh_meshes(buf, g):
+    """A generic Geometry's BinMesh index lists, one per mesh; None for a native one,
+    whose BinMesh carries counts only (F46)."""
     if g["native"] is not None:
         return None
     o = g["binmesh"] + 12
@@ -3621,9 +3635,31 @@ def binmesh_indices(buf, g):
     o, out = o + 12, []
     for _ in range(nm):
         n = struct.unpack_from("<I", buf, o)[0]
-        out += struct.unpack_from(f"<{n}I", buf, o + 8)
+        out.append(list(struct.unpack_from(f"<{n}I", buf, o + 8)))
         o += 8 + 4 * n
-    return out if len(out) == total else None
+    return out if sum(map(len, out)) == total else None
+
+
+def binmesh_indices(buf, g):
+    """binmesh_meshes, every mesh concatenated."""
+    m = binmesh_meshes(buf, g)
+    return None if m is None else [i for ix in m for i in ix]
+
+
+def stub_twins(parts, rparts):
+    """Per part of a stem, {geometry index: retail's (buf, geometry)} - the geometry of
+    retail's atomic at the same atomIndex. A stem's parts load as one clump in stream
+    order, and retail's one clump holds the same atomics in that order (F48, F58)."""
+    ra, k, out = clump_atomics(rparts), 0, []
+    for p in parts:
+        at = {g["struct"]: i for i, g in enumerate(geometry_list(p))}
+        d = {}
+        for _b, g in clump_atomics([p]):
+            if g is not None and k < len(ra) and ra[k][1] is not None:
+                d.setdefault(at[g["struct"]], ra[k])
+            k += 1
+        out.append(d)
+    return out
 
 
 def clump_strips(parts):
@@ -3919,6 +3955,14 @@ def geom_transcode_verb(recs, args):
     def is_clump(buf):
         return bool(buf) and jsp_shape(buf)[0] in ("jsp-clump", "jsp-clump-native")
 
+    def retail_parts(rel, stem, first):
+        """Retail's clump parts of a stem: in its own rel, else in its twin_rel (F48)."""
+        def of(r):
+            return [b for p, b in retail(r) if p.startswith("JSP :") and is_clump(b)
+                    and jsp_stem(p[5:]) == stem] if r else []
+        here = of(rel) if os.path.exists(os.path.join(GAME_ROOT, rel)) else []
+        return here or of(twin_rel(rel, base_of.get(f"JSP :{first}")))
+
     occ, refused, src, twin = Counter(), Counter(), Counter(), Counter()
     index, refusals, problems = [], [], []
     ctab, coll, cflags = Counter(), Counter(), []     # item 3: collision tables (F59)
@@ -3934,8 +3978,12 @@ def geom_transcode_verb(recs, args):
                 src["output does not decode"] += 1
                 problems.append(f"{label} geometry {i}: output does not decode: {why}")
                 continue
-            ok = not geometry_diff(n, s)
-            src["values equal" if ok else "VALUES DIFFER"] += 1
+            if not s["verts"]:                  # an empty stub: its values are retail's
+                src["empty stub, retail's twin (judged against retail)"] += 1
+                ok = True
+            else:
+                ok = not geometry_diff(n, s)
+                src["values equal" if ok else "VALUES DIFFER"] += 1
             if not ok:
                 problems.append(f"{label} geometry {i}: {geometry_diff(n, s)} vs its source")
             flags, nt, _nv, nm = struct.unpack_from("<IIII", sbuf, sg["struct"] + 12)
@@ -3974,6 +4022,9 @@ def geom_transcode_verb(recs, args):
                 twin[f"{fam} geometry not decoded"] += 1
                 continue
             ds, dn = geometry_diff(s, r), geometry_diff(n, r)
+            if not s["verts"] and s1["native"] is not None and not dn:
+                twin[f"{fam} geometry exact (an empty stub, retail's twin)"] += 1
+                continue
             if ds != dn:
                 twin[f"{fam} GEOMETRY VERDICT CHANGED"] += 1
                 problems.append(f"{label} geometry {i}: vs retail {dn}, its source {ds}")
@@ -4074,6 +4125,7 @@ def geom_transcode_verb(recs, args):
             data = read(MOD_ROOT, rel)
             groups, first_name, native_stems = defaultdict(list), {}, set()
             cparts, colls = defaultdict(list), []     # item 3: tables and their parts
+            prior_first = {}                           # a stem's first clump part name
             for e in parse_ahdr(data):
                 t, n = e["type"], e["name"]
                 if t not in ("MODL", "JSP "):
@@ -4084,6 +4136,11 @@ def geom_transcode_verb(recs, args):
                 if native:
                     occ[t.strip()] += 1
                     new, why = reencode_clump(buf)
+                    if new is None and t == "JSP " and why.startswith("no display lists"):
+                        prior = cparts[jsp_stem(n)]    # the stem's parts before this one
+                        new, why = reencode_clump(buf, stub_twins(
+                            [a for a, _b in prior] + [buf],
+                            retail_parts(rel, jsp_stem(n), prior_first.get(jsp_stem(n), n)))[-1])
                     label = f"{rel}::{t.strip()}:{n} ({e['id']})"
                     if new is None:
                         refused[f"{t.strip()}: {why}"] += 1
@@ -4103,6 +4160,7 @@ def geom_transcode_verb(recs, args):
                         colls.append((e, buf))
                     elif is_clump(buf):
                         cparts[jsp_stem(n)].append((buf, new if new is not None else buf))
+                        prior_first.setdefault(jsp_stem(n), n)
                 if not args.oracle:
                     continue
                 if t == "JSP ":
@@ -6848,6 +6906,31 @@ def selftest():
           f"sections gone {sorted(gone)}, new {sorted(came)} - want only NativeData gone")
     bad += 0 if ok else 1
 
+    # A native stub with no display lists carries nothing but retail's header; written
+    # empty (0 vertices) the Xbox refuses its whole clump - gl03 lost pier0's 104
+    # atomics and faulted in collision, db05 read a NULL clump (the run, 2026-09-26).
+    # It leaves as its retail twin's geometry, found by atomIndex; with no twin, refused.
+    def _gl03(root):
+        with open(os.path.join(root, "gl", "gl03.HOP"), "rb") as fh:
+            d = fh.read()
+        return [b for t, _n, o, s in parse_entries(d)
+                if t == "JSP " and jsp_shape(b := payload(d, o, s))[0].startswith("jsp-clump")]
+    gparts, grparts = _gl03(MOD_ROOT), _gl03(GAME_ROOT)
+    gnew, gwhy = reencode_clump(gparts[0], stub_twins(gparts, grparts)[0])
+    bare, bwhy = reencode_clump(gparts[0])
+    ok, geo = False, None
+    if gnew:
+        (nb, ng), (rb, rg) = clump_atomics([gnew])[49], clump_atomics(grparts)[49]
+        n, r = rw_generic_vertices(nb, ng)[0], rw_generic_vertices(rb, rg)[0]
+        geo = geometry_diff(n, r) if n and r else "does not decode"
+        ok = (geo == [] and len(n["verts"]) == 3 and binmesh_indices(nb, ng) == [0, 1, 2]
+              and rw_geometry_header(nb, ng) == rw_geometry_header(rb, rg)
+              and bare is None and "display lists" in (bwhy or ""))
+    print(f"  [{'ok' if ok else 'FAIL'}] empty native stub, gl03 pier0 atomic 49: {gwhy or ''}"
+          f"vs retail's twin {geo} (want []), 3 vertices, strip [0, 1, 2]; without a twin: "
+          f"{bwhy or 'written'} (want refused)")
+    bad += 0 if ok else 1
+
     # Phase 3 item 3 (F58): a collision triangle is a window of its atomic's BinMesh
     # index list expanded to positions (the decomp's xJSP_MultiStreamRead); the GC
     # table ships that expansion as 0xBEEF03 - retail's clump's, atomics reversed.
@@ -7071,7 +7154,8 @@ def selftest():
     cave = [i for i in range(0xA24, 0x1000) if got[i]]
     want = [0x108, 0x109, *cave, *range(0x8B47, 0x8B5F), *range(0x91A9, 0x91B0), *range(0x3744B, 0x37451),
             0x10674D, *range(0x10674F, 0x106754), 0x1067A6, *range(0x1067A8, 0x1067AD), 0x1A747A,
-            *range(0xF4380, 0xF4387), *range(0xF4670, 0xF4678), *range(0x16359C, 0x1635A1), *range(0x100E35, 0x100E3A)]
+            *range(0xF4380, 0xF4387), *range(0xF4670, 0xF4678), *range(0x16359C, 0x1635A1), *range(0x100E35, 0x100E3A),
+            *range(0x130057, 0x13005D), *range(0x130071, 0x130076), *range(0xB5C66, 0xB5C6E), *range(0x9B983, 0x9B98B)]
     ok = (diff == sorted(want) and (raw[0x1A747A], got[0x1A747A]) == (0x7D, 0xEB)
           and got[0x10674D:0x106754] == got[0x1067A6:0x1067AD] == bytes.fromhex("8b009090909090"))
     try:
@@ -7155,6 +7239,28 @@ def selftest():
           and got[XBE_TEXTBOX_AT:XBE_TEXTBOX_AT + len(XBE_TEXTBOX_HOOK)] == XBE_TEXTBOX_HOOK)
     print(f"  [{'ok' if ok else 'FAIL'}] xbe text box: a backdrop texture that is not there stays 0 "
           f"(hbc1's two text boxes name one no archive defines; the GameCube reads address 0)")
+    bad += 0 if ok else 1
+    # F81: zGroupEventCB's pick (random: rand % itemCount at 0x140057; in order: (last + 1) %
+    # itemCount at 0x140071) enters the hooks, which skip the divide for a group of 0 items -
+    # every use of the pick returns on itemCount 0 first; PowerPC divwu by 0 does not trap.
+    jmp_to = lambda va, to: got[va - 0x10000] == 0xE9 and va + 5 + struct.unpack_from(
+        "<i", got, va - 0x10000 + 1)[0] == 0x10000 + to
+    ok = (jmp_to(0x140057, XBE_GRUP_AT) and jmp_to(0x140071, XBE_GRUP_AT + 15)
+          and raw[0x140052 - 0x10000:0x14005D - 0x10000] == bytes.fromhex("a3f41d3100f7f389542418")
+          and raw[0x14006E - 0x10000:0x140076 - 0x10000] == bytes.fromhex("4033d2f7f3895718")
+          and got[XBE_GRUP_AT:XBE_GRUP_AT + len(XBE_GRUP_HOOK)] == XBE_GRUP_HOOK)
+    print(f"  [{'ok' if ok else 'FAIL'}] xbe group pick: a group of 0 items picks nothing instead of "
+          f"dividing by 0 (CHEST_RAND_GROUP_R4, exts and gl03)")
+    bad += 0 if ok else 1
+    # F81: the bosses' hiddenByCutscene loops over the health pickups they looked up by name
+    # (Sandy 3 at +0xd58, Patrick 2 at +0x1900) enter the hooks, which skip a slot left NULL.
+    ok = (jmp_to(0xC5C66, XBE_BOSS_AT) and jmp_to(0xAB983, XBE_BOSS_AT + 32)
+          and raw[0xC5C61 - 0x10000:0xC5C6E - 0x10000] == bytes.fromhex("bb010000008b078b886c010000")
+          and raw[0xAB981 - 0x10000:0xAB98B - 0x10000] == bytes.fromhex("33ff8b068b886c010000")
+          and got[XBE_BOSS_AT:XBE_BOSS_AT + len(XBE_BOSS_HOOK)] == XBE_BOSS_HOOK
+          and struct.unpack_from("<I", got, 0x108)[0] == XBE_HEADERS == 0xE80)
+    print(f"  [{'ok' if ok else 'FAIL'}] xbe boss pickups: a health pickup the scene does not have is "
+          f"skipped (b102, b202 drop HEALTH_01-03; the GameCube writes near address 0)")
     bad += 0 if ok else 1
     # F71: the Xbox resolves no {i:name} include defined only in font.HIP, so `text --emit`
     # writes those includes out inline. Its writer is IP's AssetTEXT, byte for byte.
@@ -7868,6 +7974,8 @@ XBE_BLOOM_AT = 0xB00      # F76: after the GivePowerUp cave's table; its (scene,
 XBE_ENTRAIL_AT = 0xD80    # F77: after the bloom rows
 XBE_SNDBANK_AT = 0xDA0    # F78: after the entrail hook
 XBE_TEXTBOX_AT = 0xDD0    # F79: after the sound-bank hook
+XBE_GRUP_AT = 0xDF0       # F81: after the text-box hook; two entries, random and in order
+XBE_BOSS_AT = 0xE10       # F81: after the group hooks; two entries, Sandy and Patrick
 XBE_PATCHES = (
     ("media check", "e8cafdffff85c07d", "e8cafdffff85c0eb"),
     ("zUIFont Visible text id", "85c08b7424147410d900e81c6f0a00", "85c08b74241474108b009090909090"),
@@ -7907,6 +8015,23 @@ XBE_PATCHES = (
     # defines (the load into hbc1 froze). XBE_TEXTBOX_HOOK leaves the texture 0 instead.
     ("text box backdrop not there", "5350e8db2b05008b1083c4088996cc000000",
      "5350e8db2b0500e9" + struct.pack("<i", XBE_TEXTBOX_AT - (0x110E35 - 0x10000 + 5)).hex() + "8996cc000000"),
+    # F81: zGroupEventCB picks an item of a random group as rand % itemCount, of an in-order one
+    # as (last + 1) % itemCount - a divide error for a group of 0 items, where PowerPC divwu by
+    # 0 does not trap. The mod's CHEST_RAND_GROUP_R4 (ex/exts.HIP, gl/gl03.HIP) has 0 items -
+    # retail has no empty random group. Every use of the pick returns on itemCount 0 first, so
+    # XBE_GRUP_HOOK skips only the divide; the random state still advances, as on the GameCube.
+    ("group pick, random", "a3f41d3100f7f389542418",
+     "a3f41d3100e9" + struct.pack("<i", XBE_GRUP_AT - (0x140057 - 0x10000 + 5)).hex() + "90"),
+    ("group pick, in order", "4033d2f7f3895718",
+     "4033d2e9" + struct.pack("<i", XBE_GRUP_AT + 15 - (0x140071 - 0x10000 + 5)).hex()),
+    # F81: the bosses' hiddenByCutscene sets flags and sends event 0x55 to each health pickup
+    # their setup looked up by name (Sandy PKUP:HEALTH_01..03 at +0xd58, Patrick 01..02 at
+    # +0x1900), with no NULL check on either platform. The mod's b102 and b202 have none of
+    # them (the warps froze, CR2 0x16C). XBE_BOSS_HOOK skips a slot left NULL.
+    ("boss pickups, Sandy", "bb010000008b078b886c010000",
+     "bb01000000e9" + struct.pack("<i", XBE_BOSS_AT - (0xC5C66 - 0x10000 + 5)).hex() + "909090"),
+    ("boss pickups, Patrick", "33ff8b068b886c010000",
+     "33ffe9" + struct.pack("<i", XBE_BOSS_AT + 32 - (0xAB983 - 0x10000 + 5)).hex() + "909090"),
 )
 
 # F76: each world's retail bloom strength - the median (high) of its retail scenes' values in
@@ -7916,8 +8041,9 @@ XBE_BLOOM_WORLD = {"B1": 0.5, "B2": 0.15, "B3": 0.7, "BB": 0.3, "BC": 0.15, "DB"
                    "GY": 0.7, "HB": 0.5, "JF": 0.3, "KF": 0.8, "RB": 0.5, "SM": 0.15, None: 0.5}
 # A white world blinds at its world's strength, as retail's snow would (SM02/SM03 get 0): set by
 # eye in the run against Dolphin (the user, 2026-09-25 - DB07's paper blinding at 0.5, "way
-# better" at 0.10, left at 0 like the snow).
-XBE_BLOOM_SCENE = {"DB07": 0.0}
+# better" at 0.10, left at 0 like the snow). KF06 at Kelp Forest's 0.8 read "kinda bright", 0.2
+# "much better", set at 0.4 (the user, 2026-09-26, the bloom tour); B306 and B309 at the B3 world's 0.7 too.
+XBE_BLOOM_SCENE = {"DB07": 0.0, "KF06": 0.4, "B306": 0.4, "B309": 0.4}
 
 
 def bloom_strength(scene):
@@ -7940,6 +8066,22 @@ XBE_SNDBANK_HOOK = bytes.fromhex(
     "83c408"                                    # drop: pop the name lookup's two arguments
     "c704bd4805370000000000"                    # banks[edi] = NULL (the sweep and lookups skip it)
     "e9" + struct.pack("<i", 0x173647 - (0x10000 + XBE_SNDBANK_AT + 33)).hex())   # the next bank
+XBE_GRUP_HOOK = bytes.fromhex(
+    "85db" "7406" "f7f3" "89542418"             # random: itemCount 0 -> no divide; else as retail
+    "e9" + struct.pack("<i", 0x140076 - (0x10000 + XBE_GRUP_AT + 15)).hex() +
+    "85db" "7405" "f7f3" "895718"               # in order: the same
+    "e9" + struct.pack("<i", 0x140076 - (0x10000 + XBE_GRUP_AT + 29)).hex())
+XBE_BOSS_HOOK = bytes.fromhex(
+    "8b07" "85c0" "740b" "8b886c010000"         # Sandy: the pickup there? as retail
+    "e9" + struct.pack("<i", 0xC5C6E - (0x10000 + XBE_BOSS_AT + 17)).hex() +
+    "83c704" "4d"                               # none: the next slot
+    "0f85" + struct.pack("<i", 0xC5C66 - (0x10000 + XBE_BOSS_AT + 27)).hex() +
+    "e9" + struct.pack("<i", 0xC5CA2 - (0x10000 + XBE_BOSS_AT + 32)).hex() +   # or the loop's end
+    "8b06" "85c0" "740b" "8b886c010000"         # Patrick: the same
+    "e9" + struct.pack("<i", 0xAB98B - (0x10000 + XBE_BOSS_AT + 49)).hex() +
+    "83c604" "4d"
+    "0f85" + struct.pack("<i", 0xAB983 - (0x10000 + XBE_BOSS_AT + 59)).hex() +
+    "e9" + struct.pack("<i", 0xAB9B7 - (0x10000 + XBE_BOSS_AT + 64)).hex())
 XBE_ENTRAIL_HOOK = bytes.fromhex(
     "c705c029370000000000"                      # the entrail count = 0
     "83ec38" "53" "8b5c2440"                    # the setup's first 8 bytes, as they were
@@ -7990,7 +8132,7 @@ XBE_POKES_IGNORED = {972356: "boot.HIP ScenePrepare x254 - GameCube heap 0x804AE
 # The cave, in the header's zero tail (the loader maps SizeOfHeaders bytes at the base, and
 # this CPU has no NX): 0 and 1 stored as retail; else each table row (index, VA, byte) whose
 # index matches is written with CR0.WP lifted, as the GameCube's own write patches its code.
-XBE_CAVE_AT, XBE_CAVE_TABLE, XBE_HEADERS = 0xA30, 0x10A70, 0xE00
+XBE_CAVE_AT, XBE_CAVE_TABLE, XBE_HEADERS = 0xA30, 0x10A70, 0xE80
 XBE_CAVE = bytes.fromhex(
     "83f801" "7708" "c680fd472a0001" "c3"       # cmp eax, 1; ja +8; PowerUp[eax] = 1; ret
     "56" "be700a0100"                           # push esi; mov esi, XBE_CAVE_TABLE
@@ -8023,7 +8165,7 @@ def xbe_patch(raw):
         for s in sorted(mod_new_scenes())) + bytes(8)
     if struct.unpack_from("<I", raw, 0x108)[0] != 0xA24 or any(raw[0xA24:text_at]) \
             or XBE_CAVE_AT + len(XBE_CAVE) > XBE_CAVE_TABLE - base or cave_end > XBE_BLOOM_AT \
-            or XBE_BLOOM_AT + len(bloom) > XBE_ENTRAIL_AT             or XBE_ENTRAIL_AT + len(XBE_ENTRAIL_HOOK) > XBE_SNDBANK_AT             or XBE_SNDBANK_AT + len(XBE_SNDBANK_HOOK) > XBE_TEXTBOX_AT             or XBE_TEXTBOX_AT + len(XBE_TEXTBOX_HOOK) > XBE_HEADERS or XBE_HEADERS > text_at:
+            or XBE_BLOOM_AT + len(bloom) > XBE_ENTRAIL_AT             or XBE_ENTRAIL_AT + len(XBE_ENTRAIL_HOOK) > XBE_SNDBANK_AT             or XBE_SNDBANK_AT + len(XBE_SNDBANK_HOOK) > XBE_TEXTBOX_AT             or XBE_TEXTBOX_AT + len(XBE_TEXTBOX_HOOK) > XBE_GRUP_AT             or XBE_GRUP_AT + len(XBE_GRUP_HOOK) > XBE_BOSS_AT             or XBE_BOSS_AT + len(XBE_BOSS_HOOK) > XBE_HEADERS or XBE_HEADERS > text_at:
         raise ValueError("xbe: the header's tail is not retail's zeros - no room for the cave")
     for _i, va, old, _new, what in XBE_POKES:
         if old is not None and raw[va - text_va + text_at] != old:
@@ -8035,6 +8177,8 @@ def xbe_patch(raw):
     out[XBE_ENTRAIL_AT:XBE_ENTRAIL_AT + len(XBE_ENTRAIL_HOOK)] = XBE_ENTRAIL_HOOK
     out[XBE_SNDBANK_AT:XBE_SNDBANK_AT + len(XBE_SNDBANK_HOOK)] = XBE_SNDBANK_HOOK
     out[XBE_TEXTBOX_AT:XBE_TEXTBOX_AT + len(XBE_TEXTBOX_HOOK)] = XBE_TEXTBOX_HOOK
+    out[XBE_GRUP_AT:XBE_GRUP_AT + len(XBE_GRUP_HOOK)] = XBE_GRUP_HOOK
+    out[XBE_BOSS_AT:XBE_BOSS_AT + len(XBE_BOSS_HOOK)] = XBE_BOSS_HOOK
     for what, old, new in XBE_PATCHES:
         old, new = bytes.fromhex(old), bytes.fromhex(new)
         hits = []

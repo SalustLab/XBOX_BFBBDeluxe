@@ -252,6 +252,16 @@ over NPCs and the system wording were the GameCube's (F75: what the GameCube dis
 left as the original becomes the Xbox original — 1,619 TEXTs, 25 textures, the talk glyph's model). The package is 278
 files, 2.447 GiB.
 
+**The bonus levels and the warp sweep (2026-09-25/26).** The mod's added scenes bloomed at the
+Xbox's maximum (F76: each now takes its world's retail strength; DB07 0, and KF06, B306, B309 0.4
+by eye); quitting Doodle Dimension, Spongeball and four more scenes froze on state the Xbox keeps
+across a scene (F77, F78); the load into HBC1 faulted on a texture the mod names but never ships
+(F79). A warp tool (`tmp/tools/warp.py`, sb.ini's own `BOOT=` key) then booted every scene: gl03
+and db05 froze on a 0-vertex geometry our re-encode had written, which the Xbox's RenderWare
+refuses whole (F80, fixed in the re-encode), and gl03, EXTS, B102 and B202 on a divide by 0 and a
+missing pickup the GameCube tolerates (F81, two xbe hooks). Now every scene the mod adds (65) or
+replaces (53) loads.
+
 ## Layout
 
 Four artifacts, in layers. Each layer has exactly one job.
@@ -360,9 +370,12 @@ them up separately — git is not a substitute for a backup here.
 
 ## Open risks
 
-- **The run is partial.** Menus, the hub, Jellyfish Fields and a mod scene have played
-  (xemu); most levels, the 139 DXT1-with-transparency textures (`tmp/rwtx/dxt1a.tsv`) and the
-  sound list in `tmp/sound/flags.tsv` are untested. Open from the run: one poke the xbe ignores — `boot.HIP` sends
+- **The run is partial.** Menus, the hub, Jellyfish Fields, the bonus levels and 35 of the 65
+  added scenes have been looked at (xemu), and every scene loads by warp, but a load is not a
+  playthrough; the 139 DXT1-with-transparency textures (`tmp/rwtx/dxt1a.tsv`) and the sound list
+  in `tmp/sound/flags.tsv` are untested. Open from the run: the boss health bar drawing over the
+  pause menu, B109's moon brightening with the camera (not the bloom), a z-fight in Doodle
+  Dimension, and one poke the xbe ignores — `boot.HIP` sends
   `GivePowerUp 972356` on every scene, a GameCube heap address not yet identified (F73). The prologue's sound stutters from Plankton on — on
   retail too, so xemu's, not the port's.
 - **Sound: what only a running game can settle** (`FORMAT.md` F44, §5f). `b1/b103.HOP` still
