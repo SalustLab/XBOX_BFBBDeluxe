@@ -7274,6 +7274,18 @@ def selftest():
     print(f"  [{'ok' if ok else 'FAIL'}] PIPT moon fog: b106/b109's bc04_ball1_01 gains b108's IgnoreFog "
           f"entry, the rest IP's table")
     bad += 0 if ok else 1
+    # F84: db07's paper boxes gain a back-culling entry each, appended to IP's table the same way.
+    rows = pipt_cull_rows()
+    ok = [r for r, _a, _p in rows] == [r for r, _m in PIPT_CULL_BACK]
+    for (rel, aid, buf), (_r, models) in zip(rows, PIPT_CULL_BACK):
+        ents, k = pipt_entries(buf, "<"), len(models)
+        _d, got = _entries_of(OUTDIR, rel, ("PIPT",))
+        ip = pipt_entries(got[0][1], "<") if len(got) == 1 and got[0][0]["id"] == aid else None
+        ok &= (k == 8 and all(s == 0xFFFFFFFF and f == 0x20 for _m, s, f in ents[-k:])
+               and len({m for m, _s, _f in ents[-k:]}) == k and ip in (ents, ents[:-k]))
+    print(f"  [{'ok' if ok else 'FAIL'}] PIPT paper cull: db07's 8 paper boxes gain a CullMode Back entry, "
+          f"the rest IP's table")
+    bad += 0 if ok else 1
     # ...and keeps the fogged look at one distance: the mod's own PLAT, only its three colour
     # multipliers changed (IP converts it - the driver's source edit).
     rows = plat_colour_rows()
@@ -7623,6 +7635,13 @@ def verify(recs):
                      for m, _s, f in pipt_entries(payload(data, e["off"], e["size"]), "<") if m == mid]
             if not (flags and all(f & PIPT_IGNORE_FOG_BIT for f in flags)):
                 problems.append(f"{model} PIPT without IgnoreFog (F83, no --text)")
+        for _r, models in (row for row in PIPT_CULL_BACK if row[0] == rel):
+            mids = {e["id"] for e in oe if e["type"] == "MODL" and e["name"] in models}
+            culled = {m for e in oe if e["type"] == "PIPT"
+                      for m, _s, f in pipt_entries(payload(data, e["off"], e["size"]), "<")
+                      if m in mids and (f >> 4) & 3 == 2}
+            if len(mids) != len(models) or culled != mids:
+                problems.append(f"{len(mids - culled)} paper boxes without CullMode Back (F84, no --text)")
         for _r, name, k in (row for row in PLAT_FOG_COLOUR if row[0] == rel):
             got = [struct.unpack_from("<3f", data, e["off"] + 0x38) for e in oe
                    if e["type"] == "PLAT" and e["name"] == name]
@@ -7722,6 +7741,16 @@ PIPT_IGNORE_FOG_BIT = 0x10000
 # camera's). (rel, PLAT name, k)
 PLAT_FOG_COLOUR = (("b1/b106.HIP", "THE_MOON", 0.8), ("b1/b109.HIP", "THE_MOON", 0.6))
 
+# F84. db07's paper cards and backdrop sheets are one closed box 0.019 thick (paper3*, scaled to
+# 0.04-0.08 for a card, 0.019 for a sheet), and no PIPT entry names them. On the Xbox their back
+# faces draw and fight the front ones through 24-bit depth (near 0.05, far 400 on both platforms):
+# the moire that flickers only while the camera moves; the GameCube (Dolphin) never shows it. Each
+# gets an entry culling its back faces (CullMode Back, every other pipe flag the default 0), carried
+# by `text --emit`'s index. (rel, model names)
+PIPT_CULL_BACK = (("db/db07.HOP", ("paper3", "paper3_01", "paper3_02", "paper3_03", "paper3_04",
+                                   "paper3_05", "paper3_06", "paper3_07")),)
+PIPT_CULL_BACK_FLAGS = 0x20
+
 
 def f32(x):
     """x rounded to the float32 a payload stores."""
@@ -7758,6 +7787,29 @@ def pipt_fog_rows():
             print(f"  ! {rel}: {model}: {why}")
             continue
         ents.append((mids[0],) + take[0][1:])
+        rows.append((rel, pipts[0][0]["id"], struct.pack("<I", len(ents)) +
+                     b"".join(struct.pack("<3I", *x) for x in ents)))
+    return rows
+
+
+def pipt_cull_rows():
+    """[(rel, PIPT assetID, the Xbox payload)] of each PIPT_CULL_BACK row (F84): the mod's table as
+    IP writes it little-endian, with a back-culling entry appended per model. A row whose PIPT or
+    a model is not there once, or which already names a model, is refused, printed."""
+    rows = []
+    for rel, models in PIPT_CULL_BACK:
+        _d, pipts = _entries_of(MOD_ROOT, rel, ("PIPT",))
+        modl = [e for e, _b in _entries_of(MOD_ROOT, rel, ("MODL",))[1]]
+        ids, names = {e["name"]: e["id"] for e in modl}, Counter(e["name"] for e in modl)
+        ents = pipt_entries(pipts[0][1], ">") if len(pipts) == 1 else []
+        why = ("PIPT not there once" if len(pipts) != 1
+               else "a model not there once" if any(names[m] != 1 for m in models)
+               else "already in the PIPT" if any(m in {ids[n] for n in models} for m, _s, _f in ents)
+               else None)
+        if why:
+            print(f"  ! {rel}: {why}")
+            continue
+        ents += [(ids[n], 0xFFFFFFFF, PIPT_CULL_BACK_FLAGS) for n in models]
         rows.append((rel, pipts[0][0]["id"], struct.pack("<I", len(ents)) +
                      b"".join(struct.pack("<3I", *x) for x in ents)))
     return rows
@@ -7831,6 +7883,10 @@ def text_verb(recs, args):
     fog = pipt_fog_rows()
     print(f"text: F83 {len(fog)} PIPTs -> the moon exempt from fog ({', '.join(r for r, _a, _p in fog)})")
     index += fog
+    cull = pipt_cull_rows()
+    print(f"text: F84 {len(cull)} PIPTs -> the paper boxes cull their back faces "
+          f"({', '.join(r for r, _a, _p in cull)})")
+    index += cull
     colour = plat_colour_rows()
     print(f"text: F83 {len(colour)} PLATs -> the moon at the fog's fixed factor "
           f"({', '.join(f'{r} {k}' for r, _n, k in PLAT_FOG_COLOUR)})")

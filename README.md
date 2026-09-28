@@ -264,7 +264,9 @@ replaces (53) loads. A boss's health bar drew over the pause menu, on the GameCu
 NTSC pause backdrop sits behind the HUD (z 98.76, retail 90); it now ships as retail's (F82). The
 Outer Space moon (b106, b109) brightened and darkened with the camera, on the GameCube too: the
 scenes' black fog reached it because their PIPT lacks the IgnoreFog entry that b108/b110 give the
-same model; it now carries that entry, and keeps the fogged look as a fixed colour (F83).
+same model; it now carries that entry, and keeps the fogged look as a fixed colour (F83). Doodle
+Dimension's paper cards and sheets flickered while the camera moved, on the Xbox only: each is a box
+0.019 thick whose back faces drew and fought the front ones; their PIPT now culls back faces (F84).
 
 ## Layout
 
