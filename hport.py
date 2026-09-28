@@ -8043,7 +8043,9 @@ XBE_BLOOM_WORLD = {"B1": 0.5, "B2": 0.15, "B3": 0.7, "BB": 0.3, "BC": 0.15, "DB"
 # eye in the run against Dolphin (the user, 2026-09-25 - DB07's paper blinding at 0.5, "way
 # better" at 0.10, left at 0 like the snow). KF06 at Kelp Forest's 0.8 read "kinda bright", 0.2
 # "much better", set at 0.4 (the user, 2026-09-26, the bloom tour); B306 and B309 at the B3 world's 0.7 too.
-XBE_BLOOM_SCENE = {"DB07": 0.0, "KF06": 0.4, "B306": 0.4, "B309": 0.4}
+# HB15 at Bikini Bottom's 0.5 read "demais", set at 0.2; GL04 at Goo Lagoon's 0.3 set at 0 (the user,
+# 2026-09-27, the added-scene tour).
+XBE_BLOOM_SCENE = {"DB07": 0.0, "KF06": 0.4, "B306": 0.4, "B309": 0.4, "HB15": 0.2, "GL04": 0.0}
 
 
 def bloom_strength(scene):
