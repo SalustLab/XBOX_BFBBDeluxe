@@ -7587,6 +7587,12 @@ def verify(recs):
                          for e in oe if e["type"] == "TEXT")
         if unresolved:
             problems.append(f"{unresolved} TEXT include a TEXT only font.HIP defines (no --text)")
+        backdrop = [n for r, n in UI_RETAIL_Z if r == rel]
+        if backdrop:
+            twin = {e["name"]: b for e, b in _entries_of(GAME_ROOT, rel, ("UI  ",))[1]}
+            if any(payload(data, e["off"], e["size"]) != twin.get(e["name"])
+                   for e in oe if e["type"] == "UI  " and e["name"] in backdrop):
+                problems.append("pause backdrop not retail's (F82, no --text)")
         known = {0, 1, *XBE_POKES_IGNORED, *(p[0] for p in XBE_POKES)}
         pokes = Counter(i for i in give_powerup_indices(data, oe) if i not in known)
         if pokes:
@@ -7660,6 +7666,31 @@ def text_font_only(root, en, used_only=True):
     return {n: defs[n] for n in sorted(names) if where.get(n) == {"font.HIP"}}
 
 
+# F82. The mod's NTSC pause backdrop sits at z 98.76 (retail and the mod's own mn-pal copy: 90),
+# behind a boss's health segments (z 95), which then draw over the pause menu - on the GameCube
+# too. Lower z draws in front. The two UIs differ from retail's twin only in that z, so each
+# leaves as retail's payload, carried by `text --emit`'s index.
+UI_RETAIL_Z = (("mn/mnu4.HIP", "BLUE ALPHA 1 UI"), ("mn/mnu4.HIP", "BLUE ALPHA 1 BAMBOO UI"))
+
+
+def ui_retail_rows():
+    """[(rel, assetID, retail's payload)] of each UI_RETAIL_Z pair (F82); a pair whose twin
+    is missing, differs in id or size, or whose z already is retail's is refused, printed."""
+    rows = []
+    for rel, name in UI_RETAIL_Z:
+        mod = {e["name"]: (e, b) for e, b in _entries_of(MOD_ROOT, rel, ("UI  ",))[1]}.get(name)
+        ret = {e["name"]: (e, b) for e, b in _entries_of(GAME_ROOT, rel, ("UI  ",))[1]}.get(name)
+        why = ("missing" if not (mod and ret) else "assetID differs" if mod[0]["id"] != ret[0]["id"]
+               else "size differs" if len(mod[1]) != len(ret[1])
+               else "z already retail's" if struct.unpack_from(">f", mod[1], 0x28)
+               == struct.unpack_from("<f", ret[1], 0x28) else None)
+        if why:
+            print(f"  ! {rel}: {name}: {why}")
+        else:
+            rows.append((rel, mod[0]["id"], ret[1]))
+    return rows
+
+
 def text_verb(recs, args):
     """`text [--emit DIR]`: the mod's TEXTs that use an include only font.HIP defines (F71).
     Read-only without --emit; with it, each such TEXT with its includes written inline, as
@@ -7686,6 +7717,9 @@ def text_verb(recs, args):
     by_rel = Counter(rel for rel, _a, _o in index)
     print(f"text: {len(index)} TEXTs in {len(by_rel)} archives use them: "
           + ", ".join(f"{r} {n}" for r, n in sorted(by_rel.items())))
+    ui = ui_retail_rows()
+    print(f"text: F82 {len(ui)} UIs -> retail's pause backdrop")
+    index += ui
     if args.emit:
         emit = os.path.abspath(args.emit)
         os.makedirs(emit, exist_ok=True)
@@ -7697,7 +7731,7 @@ def text_verb(recs, args):
                 with open(os.path.join(emit, name), "wb") as bf:
                     bf.write(out)
                 fh.write(f"{rel}\t{aid}\t{name}\n")
-        print(f"text --emit: {len(index)} TEXTs -> {emit}")
+        print(f"text --emit: {len(index)} payloads -> {emit}")
     return 0
 
 

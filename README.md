@@ -260,7 +260,8 @@ across a scene (F77, F78); the load into HBC1 faulted on a texture the mod names
 and db05 froze on a 0-vertex geometry our re-encode had written, which the Xbox's RenderWare
 refuses whole (F80, fixed in the re-encode), and gl03, EXTS, B102 and B202 on a divide by 0 and a
 missing pickup the GameCube tolerates (F81, two xbe hooks). Now every scene the mod adds (65) or
-replaces (53) loads.
+replaces (53) loads. A boss's health bar drew over the pause menu, on the GameCube too: the mod's
+NTSC pause backdrop sits behind the HUD (z 98.76, retail 90); it now ships as retail's (F82).
 
 ## Layout
 
@@ -373,8 +374,7 @@ them up separately — git is not a substitute for a backup here.
 - **The run is partial.** Menus, the hub, Jellyfish Fields, the bonus levels and all 65 added
   scenes have been looked at and quit (xemu), and every scene loads by warp, but a load is not a
   playthrough; the 139 DXT1-with-transparency textures (`tmp/rwtx/dxt1a.tsv`) and the sound list
-  in `tmp/sound/flags.tsv` are untested. Open from the run: the boss health bar drawing over the
-  pause menu, B109's moon brightening with the camera (not the bloom), quitting BB05's race into
+  in `tmp/sound/flags.tsv` are untested. Open from the run: B109's moon brightening with the camera (not the bloom), quitting BB05's race into
   BB01's taxi dialog leaving the player locked (seen by warp; not yet checked on the GameCube), a z-fight in Doodle
   Dimension, and one poke the xbe ignores — `boot.HIP` sends
   `GivePowerUp 972356` on every scene, a GameCube heap address not yet identified (F73). The prologue's sound stutters from Plankton on — on
