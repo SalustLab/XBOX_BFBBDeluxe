@@ -374,11 +374,12 @@ them up separately — git is not a substitute for a backup here.
 - **The run is partial.** Menus, the hub, Jellyfish Fields, the bonus levels and all 65 added
   scenes have been looked at and quit (xemu), and every scene loads by warp, but a load is not a
   playthrough; the 139 DXT1-with-transparency textures (`tmp/rwtx/dxt1a.tsv`) and the sound list
-  in `tmp/sound/flags.tsv` are untested. Open from the run: B109's moon brightening with the camera (not the bloom), quitting BB05's race into
-  BB01's taxi dialog leaving the player locked (seen by warp; not yet checked on the GameCube), a z-fight in Doodle
+  in `tmp/sound/flags.tsv` are untested. Open from the run: B109's moon brightening with the camera (not the bloom), a z-fight in Doodle
   Dimension, and one poke the xbe ignores — `boot.HIP` sends
   `GivePowerUp 972356` on every scene, a GameCube heap address not yet identified (F73). The prologue's sound stutters from Plankton on — on
-  retail too, so xemu's, not the port's.
+  retail too, so xemu's, not the port's. The lock after quitting BB05's race into BB01's racer dialog is
+  a warp artifact, on the GameCube too: the warp skips BB01's first-visit fly-through, which the race's
+  return then cuts off (`NEXT_PHASE.md` 2c'); play never reaches it.
 - **Sound: what only a running game can settle** (`FORMAT.md` F44, §5f). `b1/b103.HOP` still
   holds 4.88 MB of in-RAM sound as ADPCM, above retail's heaviest 4.27 MB; `SNDS` is assumed to
   stream rather than load.
