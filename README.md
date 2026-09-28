@@ -261,7 +261,10 @@ and db05 froze on a 0-vertex geometry our re-encode had written, which the Xbox'
 refuses whole (F80, fixed in the re-encode), and gl03, EXTS, B102 and B202 on a divide by 0 and a
 missing pickup the GameCube tolerates (F81, two xbe hooks). Now every scene the mod adds (65) or
 replaces (53) loads. A boss's health bar drew over the pause menu, on the GameCube too: the mod's
-NTSC pause backdrop sits behind the HUD (z 98.76, retail 90); it now ships as retail's (F82).
+NTSC pause backdrop sits behind the HUD (z 98.76, retail 90); it now ships as retail's (F82). The
+Outer Space moon (b106, b109) brightened and darkened with the camera, on the GameCube too: the
+scenes' black fog reached it because their PIPT lacks the IgnoreFog entry that b108/b110 give the
+same model; it now carries that entry, and keeps the fogged look as a fixed colour (F83).
 
 ## Layout
 

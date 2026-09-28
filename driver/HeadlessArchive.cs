@@ -104,6 +104,15 @@ namespace BfbbConvert
                 Substituted.Add(AHDR.assetID);
                 return new TranscodedAsset(AHDR, game, endianness, replacement);
             }
+            // A source edit: the row is the mod's own bytes with a field changed (F83: the
+            // moon's colour), so it replaces the source and IP converts it as it would the
+            // original - build test included. Python writes no Xbox PLAT (F66's union).
+            if (IsSourceEdit(AHDR.assetType)
+                && RwtxOverrides.TryGetValue(AHDR.assetID, out byte[] edited))
+            {
+                Substituted.Add(AHDR.assetID);
+                AHDR.data = edited;
+            }
 
             try
             {
@@ -171,7 +180,8 @@ namespace BfbbConvert
         /// F60-F64): IP converts the CSN's header, anims and cameras but passes its
         /// sound, JDelta data and visibility through, and has no CTOC class at all.
         /// TEXT, its font.HIP-only includes written inline (`text --emit`, F71). UI, the
-        /// pause backdrop as retail's (`text --emit`, F82).</summary>
+        /// pause backdrop as retail's (`text --emit`, F82). PIPT, b106/b109's moon exempt
+        /// from fog (`text --emit`, F83).</summary>
         private static bool IsTranscodable(AssetType type) =>
             type == AssetType.Texture ||
             type == AssetType.Sound ||
@@ -183,7 +193,13 @@ namespace BfbbConvert
             type == AssetType.Cutscene ||
             type == AssetType.CutsceneTableOfContents ||
             type == AssetType.Text ||
-            type == AssetType.UserInterface;
+            type == AssetType.UserInterface ||
+            type == AssetType.PipeInfoTable;
+
+        /// <summary>The types whose row replaces the source and is converted by IP:
+        /// PLAT, the moon's fixed fog colour (`text --emit`, F83).</summary>
+        private static bool IsSourceEdit(AssetType type) =>
+            type == AssetType.Platform;
 
         private static bool IsUnconvertable(Asset asset) =>
             asset.assetType == AssetType.SoundInfo ||

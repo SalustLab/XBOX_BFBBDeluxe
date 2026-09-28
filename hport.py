@@ -7262,6 +7262,30 @@ def selftest():
     print(f"  [{'ok' if ok else 'FAIL'}] xbe boss pickups: a health pickup the scene does not have is "
           f"skipped (b102, b202 drop HEALTH_01-03; the GameCube writes near address 0)")
     bad += 0 if ok else 1
+    # F83: b106/b109's moon PIPT gains b108's IgnoreFog entry. The writer is IP's AssetPIPT: out/
+    # holds either IP's table (un-swept) or this one, and the leading entries are IP's either way.
+    rows = pipt_fog_rows()
+    ok = [r for r, _a, _p in rows] == [r for r, _m, _s in PIPT_IGNORE_FOG]
+    for rel, aid, buf in rows:
+        ents = pipt_entries(buf, "<")
+        _d, got = _entries_of(OUTDIR, rel, ("PIPT",))
+        ip = pipt_entries(got[0][1], "<") if len(got) == 1 and got[0][0]["id"] == aid else None
+        ok &= ents[-1] == (0x675CB4C0, 0xFFFFFFFF, 0x990002) and ip in (ents, ents[:-1])
+    print(f"  [{'ok' if ok else 'FAIL'}] PIPT moon fog: b106/b109's bc04_ball1_01 gains b108's IgnoreFog "
+          f"entry, the rest IP's table")
+    bad += 0 if ok else 1
+    # ...and keeps the fogged look at one distance: the mod's own PLAT, only its three colour
+    # multipliers changed (IP converts it - the driver's source edit).
+    rows = plat_colour_rows()
+    ok = [r for r, _a, _p in rows] == [r for r, _n, _k in PLAT_FOG_COLOUR]
+    for (rel, aid, buf), (_r, name, k) in zip(rows, PLAT_FOG_COLOUR):
+        _d, src = _entries_of(MOD_ROOT, rel, ("PLAT",))
+        src = [b for e, b in src if e["id"] == aid and e["name"] == name]
+        ok &= (len(src) == 1 and len(buf) == len(src[0]) and buf[:0x38] == src[0][:0x38]
+               and buf[0x44:] == src[0][0x44:] and struct.unpack_from(">3f", buf, 0x38) == (f32(k),) * 3)
+    print(f"  [{'ok' if ok else 'FAIL'}] PLAT moon colour: b106/b109's THE_MOON at the fog's fixed "
+          f"factor ({', '.join(str(k) for _r, _n, k in PLAT_FOG_COLOUR)}), every other byte the mod's")
+    bad += 0 if ok else 1
     # F71: the Xbox resolves no {i:name} include defined only in font.HIP, so `text --emit`
     # writes those includes out inline. Its writer is IP's AssetTEXT, byte for byte.
     rel = "mn/mnu3.HIP"
@@ -7593,6 +7617,17 @@ def verify(recs):
             if any(payload(data, e["off"], e["size"]) != twin.get(e["name"])
                    for e in oe if e["type"] == "UI  " and e["name"] in backdrop):
                 problems.append("pause backdrop not retail's (F82, no --text)")
+        for _r, model, _sib in (row for row in PIPT_IGNORE_FOG if row[0] == rel):
+            mid = next((e["id"] for e in oe if e["type"] == "MODL" and e["name"] == model), None)
+            flags = [f for e in oe if e["type"] == "PIPT"
+                     for m, _s, f in pipt_entries(payload(data, e["off"], e["size"]), "<") if m == mid]
+            if not (flags and all(f & PIPT_IGNORE_FOG_BIT for f in flags)):
+                problems.append(f"{model} PIPT without IgnoreFog (F83, no --text)")
+        for _r, name, k in (row for row in PLAT_FOG_COLOUR if row[0] == rel):
+            got = [struct.unpack_from("<3f", data, e["off"] + 0x38) for e in oe
+                   if e["type"] == "PLAT" and e["name"] == name]
+            if got != [(f32(k),) * 3]:
+                problems.append(f"{name} colour not the fixed fog's {k} (F83, no --text)")
         known = {0, 1, *XBE_POKES_IGNORED, *(p[0] for p in XBE_POKES)}
         pokes = Counter(i for i in give_powerup_indices(data, oe) if i not in known)
         if pokes:
@@ -7673,6 +7708,79 @@ def text_font_only(root, en, used_only=True):
 UI_RETAIL_Z = (("mn/mnu4.HIP", "BLUE ALPHA 1 UI"), ("mn/mnu4.HIP", "BLUE ALPHA 1 BAMBOO UI"))
 
 
+# F83. b106/b109 turn on FOG1 (black, linear 100 -> 1000) and it darkens their moon by distance -
+# the GameCube too. b108/b110 exempt the same model through its PIPT entry's IgnoreFog bit;
+# b106/b109's PIPT has no entry for it, the author's omission. Each gets its sibling's entry
+# appended (b109's SIMP:BLACK_HOLE_01 draws the same model, the user's decision), carried by
+# `text --emit`'s index. (rel, model name, the sibling whose entry is copied)
+PIPT_IGNORE_FOG = (("b1/b106.HOP", "bc04_ball1_01", "b1/b108.HOP"),
+                   ("b1/b109.HOP", "bc04_ball1_01", "b1/b108.HOP"))
+PIPT_IGNORE_FOG_BIT = 0x10000
+# Exempt, the moon keeps the fogged look at one distance: under a black fog that is its colour
+# times the fog's factor, set as the PLAT's red/green/blue multipliers (+0x38, 1.0 in the mod).
+# b109 0.6 by eye (the start camera's factor; its cameras span 0.44-0.82), b106 0.8 (its start
+# camera's). (rel, PLAT name, k)
+PLAT_FOG_COLOUR = (("b1/b106.HIP", "THE_MOON", 0.8), ("b1/b109.HIP", "THE_MOON", 0.6))
+
+
+def f32(x):
+    """x rounded to the float32 a payload stores."""
+    return struct.unpack("<f", struct.pack("<f", x))[0]
+
+
+def pipt_entries(buf, en):
+    """[(model, subObjectBits, pipeFlags)] of a BFBB PIPT payload: a u32 count, 12 B each."""
+    n, = struct.unpack_from(en + "I", buf, 0)
+    assert len(buf) == 4 + 12 * n, f"PIPT of {len(buf)} B for {n} entries"
+    return [struct.unpack_from(en + "3I", buf, 4 + 12 * k) for k in range(n)]
+
+
+def pipt_fog_rows():
+    """[(rel, PIPT assetID, the Xbox payload)] of each PIPT_IGNORE_FOG row (F83): the mod's
+    table as IP writes it little-endian, with the sibling's entry for the model appended. A row
+    whose PIPT or model is not there once, already names the model, or whose sibling does not
+    exempt it from fog is refused, printed."""
+    rows = []
+    for rel, model, sib in PIPT_IGNORE_FOG:
+        _d, pipts = _entries_of(MOD_ROOT, rel, ("PIPT",))
+        stem = rel[:-4]
+        mids = [e["id"] for ext in (".HIP", ".HOP") for e, _b in _entries_of(MOD_ROOT, stem + ext, ("MODL",))[1]
+                if e["name"] == model]
+        _d, spipts = _entries_of(MOD_ROOT, sib, ("PIPT",))
+        sids = [e["id"] for e, _b in _entries_of(MOD_ROOT, sib, ("MODL",))[1] if e["name"] == model]
+        ents = pipt_entries(pipts[0][1], ">") if len(pipts) == 1 else []
+        take = [x for x in pipt_entries(spipts[0][1], ">") if sids and x[0] == sids[0]] if len(spipts) == 1 else []
+        why = ("PIPT not there once" if len(pipts) != 1 else "model not there once" if len(mids) != 1
+               else "already in the PIPT" if any(m == mids[0] for m, _s, _f in ents)
+               else "sibling has no IgnoreFog entry" if len(take) != 1 or not take[0][2] & PIPT_IGNORE_FOG_BIT
+               else None)
+        if why:
+            print(f"  ! {rel}: {model}: {why}")
+            continue
+        ents.append((mids[0],) + take[0][1:])
+        rows.append((rel, pipts[0][0]["id"], struct.pack("<I", len(ents)) +
+                     b"".join(struct.pack("<3I", *x) for x in ents)))
+    return rows
+
+
+def plat_colour_rows():
+    """[(rel, PLAT assetID, the mod's PLAT with its colour set)] of each PLAT_FOG_COLOUR row (F83),
+    big-endian: the driver hands it to IP as the source (a source edit). A PLAT not there once,
+    or whose multipliers are not the mod's 1.0, is refused, printed."""
+    rows = []
+    for rel, name, k in PLAT_FOG_COLOUR:
+        got = [(e, b) for e, b in _entries_of(MOD_ROOT, rel, ("PLAT",))[1] if e["name"] == name]
+        why = ("not there once" if len(got) != 1 else "colour not 1.0"
+               if struct.unpack_from(">3f", got[0][1], 0x38) != (1.0, 1.0, 1.0) else None)
+        if why:
+            print(f"  ! {rel}: {name}: {why}")
+            continue
+        buf = bytearray(got[0][1])
+        struct.pack_into(">3f", buf, 0x38, k, k, k)
+        rows.append((rel, got[0][0]["id"], bytes(buf)))
+    return rows
+
+
 def ui_retail_rows():
     """[(rel, assetID, retail's payload)] of each UI_RETAIL_Z pair (F82); a pair whose twin
     is missing, differs in id or size, or whose z already is retail's is refused, printed."""
@@ -7720,6 +7828,13 @@ def text_verb(recs, args):
     ui = ui_retail_rows()
     print(f"text: F82 {len(ui)} UIs -> retail's pause backdrop")
     index += ui
+    fog = pipt_fog_rows()
+    print(f"text: F83 {len(fog)} PIPTs -> the moon exempt from fog ({', '.join(r for r, _a, _p in fog)})")
+    index += fog
+    colour = plat_colour_rows()
+    print(f"text: F83 {len(colour)} PLATs -> the moon at the fog's fixed factor "
+          f"({', '.join(f'{r} {k}' for r, _n, k in PLAT_FOG_COLOUR)})")
+    index += colour
     if args.emit:
         emit = os.path.abspath(args.emit)
         os.makedirs(emit, exist_ok=True)
