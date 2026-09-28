@@ -370,11 +370,12 @@ them up separately — git is not a substitute for a backup here.
 
 ## Open risks
 
-- **The run is partial.** Menus, the hub, Jellyfish Fields, the bonus levels and 35 of the 65
-  added scenes have been looked at (xemu), and every scene loads by warp, but a load is not a
+- **The run is partial.** Menus, the hub, Jellyfish Fields, the bonus levels and all 65 added
+  scenes have been looked at and quit (xemu), and every scene loads by warp, but a load is not a
   playthrough; the 139 DXT1-with-transparency textures (`tmp/rwtx/dxt1a.tsv`) and the sound list
   in `tmp/sound/flags.tsv` are untested. Open from the run: the boss health bar drawing over the
-  pause menu, B109's moon brightening with the camera (not the bloom), a z-fight in Doodle
+  pause menu, B109's moon brightening with the camera (not the bloom), quitting BB05's race into
+  BB01's taxi dialog leaving the player locked (seen by warp; not yet checked on the GameCube), a z-fight in Doodle
   Dimension, and one poke the xbe ignores — `boot.HIP` sends
   `GivePowerUp 972356` on every scene, a GameCube heap address not yet identified (F73). The prologue's sound stutters from Plankton on — on
   retail too, so xemu's, not the port's.
