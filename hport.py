@@ -8335,7 +8335,7 @@ def give_powerup_indices(data, ents, en="<"):
 
 
 # Sent by the mod, measured to land nowhere the port can name: the cave ignores it.
-XBE_POKES_IGNORED = {972356: "boot.HIP ScenePrepare x254 - GameCube heap 0x804AE559"}
+XBE_POKES_IGNORED = {972356: "boot.HIP ScenePrepare x254 - GameCube 0x804AE559: Alpha of a free xModelInstance in a stale pool"}
 # The cave, in the header's zero tail (the loader maps SizeOfHeaders bytes at the base, and
 # this CPU has no NX): 0 and 1 stored as retail; else each table row (index, VA, byte) whose
 # index matches is written with CR0.WP lifted, as the GameCube's own write patches its code.
