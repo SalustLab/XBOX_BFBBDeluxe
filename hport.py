@@ -2954,7 +2954,9 @@ def jsp_sections(parts, rbuf):
                 continue
             f, gi = struct.unpack_from("<II", b)
             b = struct.pack("<II", f, gi + g) + b[8:]
+            lit = b[:8] + struct.pack("<I", struct.unpack_from("<I", b, 8)[0] | RW_ATOMIC_RENDER) + b[12:]
             out.append(("atomic struct", "equal (geometry index rebased)" if b == rb else
+                        "equal but rpATOMICRENDER cleared (F85)" if lit == rb else
                         "equal but the last word" if b[:12] == rb[:12] else "differs"))
         g += len(geometry_list(buf))
         a += na
@@ -3646,6 +3648,46 @@ def binmesh_indices(buf, g):
     return None if m is None else [i for ix in m for i in ix]
 
 
+# F85. The mod lays a model over its level's own world triangles - db05's TEXTURE_FIX_SIMP places
+# pat_fix.dff at the origin, 1,029 triangles each coinciding with a world triangle (557 of the 560
+# straw_1 straws, 272 wipecream, 200 walfflecone) with other UVs, vertex colours and normals: the
+# author's texture fix. The GameCube draws the fix after the world at equal depth and it wins; on the
+# Xbox the two transform paths round apart and the straws flicker while the camera moves (the run,
+# 2026-09-28; Dolphin at native resolution never). A world atomic whose every triangle the fix covers
+# stops rendering (rpATOMICRENDER cleared; its collision is the JSP table's, unchanged): the fix
+# alone draws there, as on the GameCube. A partly covered atomic draws both (the cream and cones,
+# which do not flicker). (rel, overlay model)
+JSP_OVERLAY = (("db/db05.HOP", "pat_fix.dff"),)
+RW_ATOMIC_RENDER = 0x04
+
+
+def _tri_keys(buf):
+    """Per Geometry of a clump, the set of its solid triangles as position sets (to 1/100)."""
+    out = []
+    for g in geometry_list(buf):
+        v, _why = geometry_vertices(buf, g)
+        out.append({frozenset(tuple(round(c, 2) for c in q[0]) for q in t)
+                    for t in solid_tris(v["tris"])} if v else set())
+    return out
+
+
+def overlaid_atomics(clump, overlay):
+    """The atomics' offsets (of their flags word) in `clump` whose Geometry's every solid
+    triangle is one of the `overlay` model's (F85)."""
+    cover = set().union(*_tri_keys(overlay))
+    full = {i for i, ks in enumerate(_tri_keys(clump)) if ks and ks <= cover}
+    return [s[3] + 32 for s in rw_sections(clump) if s[1] == RW_ATOMIC
+            and struct.unpack_from("<I", clump, s[3] + 28)[0] in full]
+
+
+def hide_overlaid(clump, overlay):
+    """(clump with rpATOMICRENDER cleared on each overlaid atomic, their count) - F85."""
+    out, at = bytearray(clump), overlaid_atomics(clump, overlay)
+    for a in at:
+        struct.pack_into("<I", out, a, struct.unpack_from("<I", out, a)[0] & ~RW_ATOMIC_RENDER)
+    return bytes(out), len(at)
+
+
 def stub_twins(parts, rparts):
     """Per part of a stem, {geometry index: retail's (buf, geometry)} - the geometry of
     retail's atomic at the same atomIndex. A stem's parts load as one clump in stream
@@ -3899,8 +3941,10 @@ def jsp_coll_census(recs, detail):
 
 # Section verdicts the re-encode is allowed to change (F52), and nothing else.
 GEOM_GONE_OK = {("only in mod", "Clump/GeomList/Geometry/Ext/NativeData"),
-                ("atomic skin type (mod vs retail)", "1 vs 2 (MatEffects)")}
-GEOM_NEW_OK = {("atomic skin type (mod vs retail)", "2 vs 2 (MatEffects)")}
+                ("atomic skin type (mod vs retail)", "1 vs 2 (MatEffects)"),
+                ("atomic struct", "equal (geometry index rebased)")}      # F85: -> render cleared
+GEOM_NEW_OK = {("atomic skin type (mod vs retail)", "2 vs 2 (MatEffects)"),
+               ("atomic struct", "equal but rpATOMICRENDER cleared (F85)")}
 
 
 def geom_transcode_verb(recs, args):
@@ -3965,6 +4009,7 @@ def geom_transcode_verb(recs, args):
 
     occ, refused, src, twin = Counter(), Counter(), Counter(), Counter()
     index, refusals, problems = [], [], []
+    hidden = Counter()                                # F85: world atomics an overlay model covers
     ctab, coll, cflags = Counter(), Counter(), []     # item 3: collision tables (F59)
 
     def check_source(label, sbuf, nbuf):
@@ -4142,6 +4187,12 @@ def geom_transcode_verb(recs, args):
                             [a for a, _b in prior] + [buf],
                             retail_parts(rel, jsp_stem(n), prior_first.get(jsp_stem(n), n)))[-1])
                     label = f"{rel}::{t.strip()}:{n} ({e['id']})"
+                    over = [m for r, m in JSP_OVERLAY if r == rel]
+                    if new is not None and t == "JSP " and over and is_clump(buf):
+                        fix = [b for f, b in _entries_of(MOD_ROOT, rel[:-4] + ".HIP", ("MODL",))[1]
+                               + _entries_of(MOD_ROOT, rel, ("MODL",))[1] if f["name"] == over[0]]
+                        new, k = hide_overlaid(new, fix[0])
+                        hidden[rel] += k
                     if new is None:
                         refused[f"{t.strip()}: {why}"] += 1
                         refusals.append((rel, str(e["id"]), why))
@@ -4235,6 +4286,8 @@ def geom_transcode_verb(recs, args):
           f"{total - ngeom_bad} re-encoded, {ngeom_bad} refused")
     for k, c in refused.most_common():
         print(f"  ! {k:60s} {c:>6}")
+    for rel, model in JSP_OVERLAY:
+        print(f"geom: F85 {rel}: {hidden[rel]} world atomics {model} covers stop rendering")
     ncoll_bad = sum(c for k, c in refused.items() if k.startswith("JSPInfo"))
     print(f"geom: {ctab['tables']} collision tables (F59), {ctab['tables'] - ncoll_bad} "
           f"re-pointed at the output clump and written as retail's")
@@ -7193,7 +7246,7 @@ def selftest():
           f"as the GameCube's iSndStereo - the mod's Checkpoint Challenge state")
     bad += 0 if ok else 1
     # F76: the bloom's per-scene strength (0x104380) enters the hook, whose table gives every
-    # scene the mod adds its retail world's value - and no retail scene a row.
+    # scene the mod adds its retail world's value - and no other retail scene than DB05 a row.
     at = 0x104380 - 0x10000
     rows = [struct.unpack_from("<4sf", got, a) for a in range(XBE_BLOOM_AT + len(XBE_BLOOM_HOOK), 0x1000, 8)]
     rows = {s[::-1].decode(): round(f, 3) for s, f in rows[:[s for s, _f in rows].index(b"\0" * 4)]}
@@ -7201,11 +7254,11 @@ def selftest():
     ok = (got[at] == 0xE9 and at + 5 + struct.unpack_from("<i", got, at + 1)[0] == XBE_BLOOM_AT
           and got[at + 5:at + 7] == b"\x90\x90" and raw[at:at + 7] == bytes.fromhex("a1005e2a008b00")
           and got[XBE_BLOOM_AT:XBE_BLOOM_AT + len(XBE_BLOOM_HOOK)] == XBE_BLOOM_HOOK
-          and set(rows) == new and len(new) == 65
-          and all(rows[s] == round(bloom_strength(s), 3) for s in new)
-          and (rows["DB07"], rows["DBC2"], rows["JFC1"], rows["EX21"]) == (0.0, 0.5, 0.3, 0.5))
-    print(f"  [{'ok' if ok else 'FAIL'}] xbe bloom: {len(rows)} scenes the mod adds take their "
-          f"world's retail strength (retail's table sends them to 1.0, its maximum)")
+          and set(rows) == bloom_scenes() == new | {"DB05"} and len(new) == 65
+          and all(rows[s] == round(bloom_strength(s), 3) for s in rows)
+          and (rows["DB07"], rows["DBC2"], rows["JFC1"], rows["EX21"], rows["DB05"]) == (0.0, 0.5, 0.3, 0.5, 0.2))
+    print(f"  [{'ok' if ok else 'FAIL'}] xbe bloom: {len(rows)} scenes (the mod's 65 and DB05, cut from "
+          f"retail) take their world's retail strength (retail's table sends them to 1.0, its maximum)")
     bad += 0 if ok else 1
     # F77: every scene's setup (0x104670 - called by both loaders before setup_entrails and by
     # the menu's load, which never runs it) enters the hook, which empties the entrail table.
@@ -7285,6 +7338,17 @@ def selftest():
                and len({m for m, _s, _f in ents[-k:]}) == k and ip in (ents, ents[:-k]))
     print(f"  [{'ok' if ok else 'FAIL'}] PIPT paper cull: db07's 8 paper boxes gain a CullMode Back entry, "
           f"the rest IP's table")
+    bad += 0 if ok else 1
+    # F85: db05's world atomics that pat_fix.dff covers entirely stop rendering; the rest render.
+    fix = [b for e, b in _entries_of(MOD_ROOT, "db/db05.HOP", ("MODL",))[1] if e["name"] == "pat_fix.dff"]
+    at = [(b, a) for e, b in _entries_of(OUTDIR, "db/db05.HOP", ("JSP ",))[1] if rw_sections(b)[0][1] == RW_CLUMP
+          for a in overlaid_atomics(b, fix[0])] if fix else []
+    flags = [struct.unpack_from("<I", b, s[3] + 32)[0] for e, b in _entries_of(OUTDIR, "db/db05.HOP", ("JSP ",))[1]
+             if rw_sections(b)[0][1] == RW_CLUMP for s in rw_sections(b) if s[1] == RW_ATOMIC]
+    ok = (len(at) == 5 and all(not struct.unpack_from("<I", b, a)[0] & RW_ATOMIC_RENDER for b, a in at)
+          and sum(not f & RW_ATOMIC_RENDER for f in flags) == 5)
+    print(f"  [{'ok' if ok else 'FAIL'}] JSP overlay: db05's 5 world atomics pat_fix.dff covers stop rendering "
+          f"(of {len(flags)}), collision unchanged")
     bad += 0 if ok else 1
     # ...and keeps the fogged look at one distance: the mod's own PLAT, only its three colour
     # multipliers changed (IP converts it - the driver's source edit).
@@ -7642,6 +7706,14 @@ def verify(recs):
                       if m in mids and (f >> 4) & 3 == 2}
             if len(mids) != len(models) or culled != mids:
                 problems.append(f"{len(mids - culled)} paper boxes without CullMode Back (F84, no --text)")
+        for _r, model in (row for row in JSP_OVERLAY if row[0] == rel):
+            fix = [b for r in (rel[:-4] + ".HIP", rel) for f, b in _entries_of(MOD_ROOT, r, ("MODL",))[1]
+                   if f["name"] == model]
+            live = [a for e in oe if e["type"] == "JSP " for b in [payload(data, e["off"], e["size"])]
+                    if rw_sections(b)[0][1] == RW_CLUMP for a in overlaid_atomics(b, fix[0])
+                    if struct.unpack_from("<I", b, a)[0] & RW_ATOMIC_RENDER] if fix else [None]
+            if live:
+                problems.append(f"{len(live)} world atomics under {model} still render (F85, no --geom)")
         for _r, name, k in (row for row in PLAT_FOG_COLOUR if row[0] == rel):
             got = [struct.unpack_from("<3f", data, e["off"] + 0x38) for e in oe
                    if e["type"] == "PLAT" and e["name"] == name]
@@ -8249,12 +8321,21 @@ XBE_BLOOM_WORLD = {"B1": 0.5, "B2": 0.15, "B3": 0.7, "BB": 0.3, "BC": 0.15, "DB"
 # better" at 0.10, left at 0 like the snow). KF06 at Kelp Forest's 0.8 read "kinda bright", 0.2
 # "much better", set at 0.4 (the user, 2026-09-26, the bloom tour); B306 and B309 at the B3 world's 0.7 too.
 # HB15 at Bikini Bottom's 0.5 read "demais", set at 0.2; GL04 at Goo Lagoon's 0.3 set at 0 (the user,
-# 2026-09-27, the added-scene tour).
-XBE_BLOOM_SCENE = {"DB07": 0.0, "KF06": 0.4, "B306": 0.4, "B309": 0.4, "HB15": 0.2, "GL04": 0.0}
+# 2026-09-27, the added-scene tour). DB05 is a retail id, but retail cut the level (the user; a warp
+# into retail's DB05 freezes) and its table sends it to the 1.0 default like an added scene: the
+# mod's DB05 at 1.0 read "holy hell this is bright", 0.5 still bright, set at 0.2 (the user, 2026-09-28).
+XBE_BLOOM_SCENE = {"DB07": 0.0, "KF06": 0.4, "B306": 0.4, "B309": 0.4, "HB15": 0.2, "GL04": 0.0,
+                   "DB05": 0.2}
+
+
+def bloom_scenes():
+    """F76: the scenes the bloom hook's table gives a row - every scene the mod adds, and each
+    scene the run set by eye."""
+    return mod_new_scenes() | set(XBE_BLOOM_SCENE)
 
 
 def bloom_strength(scene):
-    """F76: the bloom strength the package gives a scene the mod adds."""
+    """F76: the bloom strength the package gives a scene of bloom_scenes()."""
     return XBE_BLOOM_SCENE.get(scene, XBE_BLOOM_WORLD.get(scene[:2], XBE_BLOOM_WORLD[None]))
 XBE_BLOOM_HOOK = bytes.fromhex(
     "a1005e2a00" "8b00"                         # eax = the scene id (the two instructions replaced)
@@ -8369,7 +8450,7 @@ def xbe_patch(raw):
     # F76: the bloom hook and its rows, 0-terminated; the id is the u32 the engine compares.
     bloom = XBE_BLOOM_HOOK + b"".join(
         struct.pack("<If", int.from_bytes(s.encode(), "big"), bloom_strength(s))
-        for s in sorted(mod_new_scenes())) + bytes(8)
+        for s in sorted(bloom_scenes())) + bytes(8)
     if struct.unpack_from("<I", raw, 0x108)[0] != 0xA24 or any(raw[0xA24:text_at]) \
             or XBE_CAVE_AT + len(XBE_CAVE) > XBE_CAVE_TABLE - base or cave_end > XBE_BLOOM_AT \
             or XBE_BLOOM_AT + len(bloom) > XBE_ENTRAIL_AT             or XBE_ENTRAIL_AT + len(XBE_ENTRAIL_HOOK) > XBE_SNDBANK_AT             or XBE_SNDBANK_AT + len(XBE_SNDBANK_HOOK) > XBE_TEXTBOX_AT             or XBE_TEXTBOX_AT + len(XBE_TEXTBOX_HOOK) > XBE_GRUP_AT             or XBE_GRUP_AT + len(XBE_GRUP_HOOK) > XBE_BOSS_AT             or XBE_BOSS_AT + len(XBE_BOSS_HOOK) > XBE_HEADERS or XBE_HEADERS > text_at:
