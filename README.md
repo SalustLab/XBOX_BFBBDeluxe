@@ -380,7 +380,7 @@ them up separately — git is not a substitute for a backup here.
   scenes have been looked at and quit (xemu), and every scene loads by warp, but a load is not a
   playthrough. The flagged items were looked at on 2026-09-28 (`NEXT_PHASE.md` §2 item 5): the
   DXT1-with-transparency textures (`tmp/rwtx/dxt1a.tsv`: the menu, JF01, B2C1), the ADPCM sound in B103,
-  JFC1's music loop, the JDelta cutscenes of B101 and B302, and the video all play right. B109's moon under the fog (F83) and the Doodle Dimension flicker (F84), and DB05's straws (F85: the mod's texture-fix model laid over the world) are
+  JFC1's music loop, the JDelta cutscenes of B101 and B302, the video and hbc1's BSP world all play right. B109's moon under the fog (F83) and the Doodle Dimension flicker (F84), and DB05's straws (F85: the mod's texture-fix model laid over the world) are
   fixed; the one poke the xbe ignores — `boot.HIP` sends `GivePowerUp 972356` on every scene — lands on the
   GameCube in a stale model pool nothing reads (F73), so ignoring it is exact. The prologue's sound stutters from Plankton on — on
   retail too, so xemu's, not the port's. The lock after quitting BB05's race into BB01's racer dialog is
