@@ -378,19 +378,20 @@ them up separately — git is not a substitute for a backup here.
 
 - **The run is partial.** Menus, the hub, Jellyfish Fields, the bonus levels and all 65 added
   scenes have been looked at and quit (xemu), and every scene loads by warp, but a load is not a
-  playthrough; the 139 DXT1-with-transparency textures (`tmp/rwtx/dxt1a.tsv`) and the sound list
-  in `tmp/sound/flags.tsv` are untested. B109's moon under the fog (F83) and the Doodle Dimension flicker (F84) are
+  playthrough. The flagged items were looked at on 2026-09-28 (`NEXT_PHASE.md` §2 item 5): the
+  DXT1-with-transparency textures (`tmp/rwtx/dxt1a.tsv`: the menu, JF01, B2C1), the ADPCM sound in B103,
+  JFC1's music loop, the JDelta cutscenes of B101 and B302, and the video all play right. B109's moon under the fog (F83) and the Doodle Dimension flicker (F84) are
   fixed; the one poke the xbe ignores — `boot.HIP` sends `GivePowerUp 972356` on every scene — lands on the
   GameCube in a stale model pool nothing reads (F73), so ignoring it is exact. The prologue's sound stutters from Plankton on — on
   retail too, so xemu's, not the port's. The lock after quitting BB05's race into BB01's racer dialog is
   a warp artifact, on the GameCube too: the warp skips BB01's first-visit fly-through, which the race's
   return then cuts off (`NEXT_PHASE.md` 2c'); play never reaches it.
-- **Sound: what only a running game can settle** (`FORMAT.md` F44, §5f). `b1/b103.HOP` still
-  holds 4.88 MB of in-RAM sound as ADPCM, above retail's heaviest 4.27 MB; `SNDS` is assumed to
-  stream rather than load.
+- **Sound: what only a running game can settle** (`FORMAT.md` F44, §5f). `b1/b103.HOP` holds
+  4.88 MB of in-RAM sound as ADPCM, above retail's heaviest 4.27 MB; it loads and plays clean (the run,
+  2026-09-28), but only by warp.
 - **Cutscenes are re-cut on retail's grid** (`FORMAT.md` F72): tracks evaluate as the source
-  within quantization, but the chunks are 3–5% larger than retail's (extra Anim keys) and the
-  20 JDelta models whose values differ from retail's (F62) are still for the run to judge.
+  within quantization, but the chunks are 3–5% larger than retail's (extra Anim keys) the 20
+  JDelta models whose values differ from retail's (F62) play right (B101, B302: all three differing models).
 - **Size.** The package is 2.447 GiB against retail's 1.727 — the sound as PCM (cutscenes
   included) is most of the difference. The HDD has room for it (the user, 2026-09-24); whether
   the game runs well at that size is for the run.
