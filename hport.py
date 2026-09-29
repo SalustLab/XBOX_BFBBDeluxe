@@ -7254,10 +7254,10 @@ def selftest():
     ok = (got[at] == 0xE9 and at + 5 + struct.unpack_from("<i", got, at + 1)[0] == XBE_BLOOM_AT
           and got[at + 5:at + 7] == b"\x90\x90" and raw[at:at + 7] == bytes.fromhex("a1005e2a008b00")
           and got[XBE_BLOOM_AT:XBE_BLOOM_AT + len(XBE_BLOOM_HOOK)] == XBE_BLOOM_HOOK
-          and set(rows) == bloom_scenes() == new | {"DB05"} and len(new) == 65
+          and set(rows) == bloom_scenes() == new | {"DB05", "HB01"} and len(new) == 65
           and all(rows[s] == round(bloom_strength(s), 3) for s in rows)
-          and (rows["DB07"], rows["DBC2"], rows["JFC1"], rows["EX21"], rows["DB05"]) == (0.0, 0.5, 0.3, 0.5, 0.2))
-    print(f"  [{'ok' if ok else 'FAIL'}] xbe bloom: {len(rows)} scenes (the mod's 65 and DB05, cut from "
+          and (rows["DB07"], rows["DBC2"], rows["JFC1"], rows["EX21"], rows["DB05"], rows["HB01"]) == (0.0, 0.5, 0.3, 0.5, 0.2, 0.2))
+    print(f"  [{'ok' if ok else 'FAIL'}] xbe bloom: {len(rows)} scenes (the mod's 65, DB05 and HB01, cut from "
           f"retail) take their world's retail strength (retail's table sends them to 1.0, its maximum)")
     bad += 0 if ok else 1
     # F77: every scene's setup (0x104670 - called by both loaders before setup_entrails and by
@@ -8323,9 +8323,10 @@ XBE_BLOOM_WORLD = {"B1": 0.5, "B2": 0.15, "B3": 0.7, "BB": 0.3, "BC": 0.15, "DB"
 # HB15 at Bikini Bottom's 0.5 read "demais", set at 0.2; GL04 at Goo Lagoon's 0.3 set at 0 (the user,
 # 2026-09-27, the added-scene tour). DB05 is a retail id, but retail cut the level (the user; a warp
 # into retail's DB05 freezes) and its table sends it to the 1.0 default like an added scene: the
-# mod's DB05 at 1.0 read "holy hell this is bright", 0.5 still bright, set at 0.2 (the user, 2026-09-28).
+# mod's DB05 at 1.0 read "holy hell this is bright", 0.5 still bright, 0.2 set (the user, 2026-09-28), 0 looked better than 0.2, 0.1 tried, back at 0.2 (the user, 2026-09-29).
+# HB01, the Bikini Bottom hub, keeps retail's tree value but the user set 0.1, then 0.2 there (2026-09-29).
 XBE_BLOOM_SCENE = {"DB07": 0.0, "KF06": 0.4, "B306": 0.4, "B309": 0.4, "HB15": 0.2, "GL04": 0.0,
-                   "DB05": 0.2}
+                   "DB05": 0.2, "HB01": 0.2}
 
 
 def bloom_scenes():
@@ -8337,13 +8338,21 @@ def bloom_scenes():
 def bloom_strength(scene):
     """F76: the bloom strength the package gives a scene of bloom_scenes()."""
     return XBE_BLOOM_SCENE.get(scene, XBE_BLOOM_WORLD.get(scene[:2], XBE_BLOOM_WORLD[None]))
+# The user's decision (2026-09-29): 0.2 everywhere the bloom is not 0. The wrapper calls the table and
+# retail's compare tree as a subroutine (the tree only compares, stores [0x381c28] and returns - no
+# stack use, no other writer of the float) and then turns any non-zero result into 0.2.
+XBE_BLOOM_WRAP = 26
+_B = XBE_BLOOM_AT + XBE_BLOOM_WRAP
 XBE_BLOOM_HOOK = bytes.fromhex(
+    "e8" + struct.pack("<i", _B - (XBE_BLOOM_AT + 5)).hex() +   # call the table + retail's tree
+    "8b0d281c3800" "85c9" "740a"                # ecx = the bloom; 0 -> leave it
+    "c705281c3800" + struct.pack("<f", 0.2).hex() + "c3" +   # else [0x381c28] = 0.2; ret
     "a1005e2a00" "8b00"                         # eax = the scene id (the two instructions replaced)
-    "56" "be" + struct.pack("<I", 0x10000 + XBE_BLOOM_AT + 45).hex() +   # push esi; esi = rows
+    "56" "be" + struct.pack("<I", 0x10000 + _B + 45).hex() +   # push esi; esi = rows
     "8b0e" "85c9" "7414" "39c1" "7405"          # next: ecx = id; jz 0 -> retail's; cmp; je found
     "83c608" "ebf1"                             # esi += 8; jmp next
     "8b4e04" "890d281c3800" "5e" "c3"           # found: [0x381c28] = strength; pop esi; ret
-    "5e" "e9" + struct.pack("<i", 0x104387 - (0x10000 + XBE_BLOOM_AT + 45)).hex())  # retail's tree
+    "5e" "e9" + struct.pack("<i", 0x104387 - (0x10000 + _B + 45)).hex())  # retail's tree
 XBE_TEXTBOX_HOOK = bytes.fromhex(
     "83c408" "85c0"                             # pop the lookup's arguments; the asset found?
     "0f84" + struct.pack("<i", 0x110E40 - (0x10000 + XBE_TEXTBOX_AT + 11)).hex() +   # no: texture stays 0
