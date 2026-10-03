@@ -7,7 +7,7 @@ that PLAN.md and FORMAT.md both leave open. Reuses hport's parser rather than
 re-implementing it: if this file and hport.py ever disagree about the format,
 hport.py is right.
 
-    python gate_phase1.py          # full gate (includes the 248-archive residue sweep)
+    python gate_phase1.py          # full gate (includes the full-tree residue sweep)
     python gate_phase1.py --fast   # sample only; skips the full sweep
 
 Exit 0 = all checks pass. Exit 1 = at least one failed.
@@ -31,7 +31,6 @@ GATE_OUT = os.path.join(hport.WORKDIR, "tmp", "gate")
 
 # The sample, from the handoff doc section 8. Chosen to cover the real edge cases:
 #   ex21      - one of the 17 archives without HIPB; small
-#   mnu3      - no HIPB, PFLG 0x51 (GC PAL - FORMAT.md F5)
 #   b109.HOP  - heaviest residue: 203 of 347 assets
 #   boot.HIP  - self-contained, no companion .HOP
 #   spsc.HOP  - one of the 4 FORMAT.md section 6 wrongly called "split"
@@ -45,8 +44,6 @@ GATE_OUT = os.path.join(hport.WORKDIR, "tmp", "gate")
 SAMPLE = [
     "ex/ex21.HIP",
     "ex/ex21.HOP",
-    "mn-pal/mnu3.HIP",
-    "mn-pal/mnu3.HOP",
     "b1/b109.HOP",
     "boot.HIP",
     "sp/spsc.HOP",
@@ -467,9 +464,9 @@ def main():
     check_scan_idempotent()
 
     if not fast:
-        print("=== full residue sweep (248 archives, dry run) ===")
         all_rels = sorted(r["rel"] for r in recs.values()
                           if r["tree"] == "mod" and hport.is_valid(r))
+        print(f"=== full residue sweep ({len(all_rels)} archives, dry run) ===")
         rc, out, err, timed_out = hport_convert(all_rels, extra=["--residue-only"], timeout=None)
         for line in out.strip().splitlines()[-12:]:
             print(f"  | {line}")
@@ -481,7 +478,8 @@ def main():
         distinct, occurrences, _runtime, unlisted = check_residue(
             recs, all_rels, base, per_archive, sweep_log, label="all")
         check(f"[all] parser distinct == {len(hard)} (FORMAT.md F13)", distinct == hard)
-        check(f"[all] parser occurrences == 3811 (FORMAT.md F13)", occurrences == 3811,
+        # 3818 on DELUXE 1.0.5 (3811 on 1.0.3: mn-pal emptied, 8 MODLs renamed).
+        check(f"[all] parser occurrences == 3818 (FORMAT.md F13)", occurrences == 3818,
               f"got {occurrences}")
         # Derived, not observed: the one BSP, constructed as AssetJSP and so on IP's
         # unconvertible class list, with no retail twin (it needs no conversion: a generic

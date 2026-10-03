@@ -1,10 +1,10 @@
 # XBOX_BFBBDeluxe
 
-Pipeline and durable state for porting the **Battle for Bikini Bottom DELUXE 1.0.3**
+Pipeline and durable state for porting the **Battle for Bikini Bottom DELUXE 1.0.5**
 mod from its only existing platform (GameCube) to the **original Xbox**.
 
 The mod exists for GameCube alone. There is no Xbox build and no prior port. This
-is not a build system — it is a conversion pipeline with state: 248 HIPA archives,
+is not a build system — it is a conversion pipeline with state: 244 HIPA archives,
 ~72 thousand assets, and a residue that spans multiple sessions.
 
 ## Status
@@ -268,9 +268,17 @@ same model; it now carries that entry, and keeps the fogged look as a fixed colo
 Dimension's paper cards and sheets flickered while the camera moved, on the Xbox only: each is a box
 0.019 thick whose back faces drew and fought the front ones; their PIPT now culls back faces (F84).
 
+**DELUXE 1.0.5 (2026-10-03).** The input moved from 1.0.3 to the author's 1.0.5: 37 archives changed
+(among them the data behind F79 and F81's boss pickups, fixed by the author), `mn-pal/` shipped empty and
+HILogo a stub — 244 archives. The whole chain re-ran on it: every emit and oracle as before (textures
+texel-exact 12,658/12,658, PCM 1,975/1,975, geometry 1,224 re-encoded and cutscenes 81, 0 refused), `convert`
+244 ok, `verify` 244 ok, `--selftest` OK, gate 88/88, package 278 files, 2.446 GiB, boot check PASS.
+The console test is next, the user's: `tmp/bfbb-deluxe-1.0.5.xiso` (sha1 `b0cfc8ba4065d695e92c97e458c110a0d6a3a98b`, the boot-checked image).
+
 ## Layout
 
-Four artifacts, in layers. Each layer has exactly one job.
+Four artifacts, in layers. Each layer has exactly one job. (Beside them, `cover_art/` holds the box art for a
+dashboard: the mod's own cover, and `cover_xbox.png` / `poster.jpg`, the same cover under an Xbox banner.)
 
 | file | layer | what it is |
 |---|---|---|
@@ -294,7 +302,7 @@ python hport.py residual      # list the non-convertible assets, one per line
 
 # Phase 1 — convert, GameCube to Xbox. One child process per archive, resumable.
 python hport.py convert --archive ex/ex21.HIP   # one archive
-python hport.py convert --all --residue-only    # classify all 248, write no output
+python hport.py convert --all --residue-only    # classify all 244, write no output
 python hport.py convert --all --timeout 900     # the full sweep (Phase 2)
 python hport.py verify                          # re-parse every output in out/
 python hport.py compare                         # mod payload vs retail twin (Phase 3)
@@ -310,7 +318,7 @@ python hport.py csn --emit tmp/csn --oracle     # convert the cutscenes and chec
 python hport.py convert --all --rwtx tmp/rwtx --sound tmp/sound --geom tmp/geom --csn tmp/csn   # sweep all four into out/
 python hport.py package                         # the merged tree in package/, with manifest.json (Phase 5)
 
-python gate_phase1.py         # the Phase 1 gate (--fast skips the 248-archive sweep)
+python gate_phase1.py         # the Phase 1 gate (--fast skips the full-tree sweep)
 bash build.sh                 # build IndustrialPark and the driver
 ```
 
