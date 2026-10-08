@@ -6,6 +6,7 @@
 /out/
 /converted/
 /package/
+/package.new/
 /build/
 
 # Convert progress and scratch. Unlike ledger.jsonl this is derived state: it records

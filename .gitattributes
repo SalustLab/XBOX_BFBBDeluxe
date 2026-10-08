@@ -1,0 +1,4 @@
+# build.sh and the patches must stay LF: bash reads "pipefail\r" as an unknown option and
+# git apply rejects a patch whose lines gained a CR (core.autocrlf=true is Git for Windows' default).
+*.sh text eol=lf
+*.patch text eol=lf

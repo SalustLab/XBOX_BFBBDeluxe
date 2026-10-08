@@ -7,9 +7,9 @@ Durable state: ledger.jsonl (L1/L2). No other file stores state; convert-log.jso
 is a derived cache - losing it costs time, not truth.
 
 Verbs: scan | convert | residual | verify | compare | classify | rwtx | sound | csn
-       | jsp | geom | package | xmv | report
+       | text | jsp | geom | package | xmv | report
 Implemented: scan | report | residual | convert | verify | compare | classify
-             | rwtx | sound | jsp | geom | csn | package | xmv | --selftest
+             | rwtx | sound | jsp | geom | csn | text | package | xmv | --selftest
 Phases: 0 = scan/report/selftest, 1 = convert, 3 = compare + classify + jsp (all
         measure-only) and rwtx, sound, geom (measure-only unless --emit), 4 = verify
         (done early - the Phase 2 sweep is unverifiable without it), 5 = package
@@ -371,9 +371,9 @@ def scan_tree(tree, root, recs, skip=(), force=False):
 def is_valid(r):
     """A real archive: has content and a resolved PLAT.
 
-    False for the 4 zero-byte files left behind in the author's working folders
-    (gl/New Folder/, gl/Working/) - they are not game assets and must be neither
-    converted nor packaged. Derived, not stored: nothing to migrate.
+    False for the 8 zero-byte files: 4 left behind in the author's working folders
+    (gl/New Folder/, gl/Working/) and, since 1.0.5, mn-pal/'s 4 - they are not game
+    assets and must be neither converted nor packaged. Derived, not stored: nothing to migrate.
     """
     return r["size"] > 0 and bool(r["plat"])
 
@@ -660,6 +660,10 @@ def convert_archive(rel, timeout, residue_only, rwtx_dir=None, outdir=OUTDIR, so
         rec.update(payload)
         if not rec.get("status"):
             rec["status"] = "ok" if p.returncode == 0 else "failed"
+        # The driver reports an asset that cannot serialize with status "ok"; a real
+        # Save() would then fail, so a dry run must fail too or the gate passes blind.
+        if rec.get("build_errors") and rec["status"] != "failed":
+            rec.update(status="failed", error=f"build_errors: {rec['build_errors'][:3]}")
     if residue_only and rec.get("status") == "ok":
         rec["status"] = "residue"
     rec["duration_ms"] = int((time.time() - started) * 1000)
@@ -2164,7 +2168,9 @@ def sound_transcode_verb(recs, args):
                 fh.write("\t".join(row) + "\n")
         print(f"\nemit: {emit} ({len(index)} index rows over {len(done) + n_sndi} files; "
               f"index.tsv, flags.tsv)")
-    return 0
+    # PCM is the decode to the sample (F41), so one that does not read back fails the run;
+    # ADPCM is lossy by design and only scored.
+    return 1 if any(kind == "pcm" and not ok for kind, ok in checks) else 0
 
 
 def sound_oracle(recs, twins, checks, output_of):
@@ -5781,7 +5787,7 @@ def rwtx_verb(recs, args):
         rwtx_oracle(recs, made)
 
     # F75: the talk glyph's model rides with its texture - one platform pair, one index (the
-    # driver's type gate is one set over every index, Model included).
+    # driver's per-flag type gate lets --rwtx carry MODL for exactly this, FlagTypes).
     models = platform_models()
     print(f"rwtx: F75 {len(models)} MODL as the Xbox original (the talk glyph)")
     if emit:
@@ -5801,7 +5807,9 @@ def rwtx_verb(recs, args):
             for row in flagged:
                 fh.write("\t".join(row) + "\n")
         print(f"\nemit: {emit} ({len(index)} payloads + index.tsv, dxt1a.tsv)")
-    return 0
+    # The round trip is the oracle's verdict: a texture that does not decode back to its
+    # source fails the run, or "done when --oracle passes" means reading the printout.
+    return 1 if sum(roundtrip_bad.values()) else 0
 
 
 def rwtx_oracle(recs, made):
@@ -6302,6 +6310,100 @@ def xmv_transcode_verb(recs, args):
 
 
 # ------------------------------------------------------------------ selftest
+
+
+def selftest_tool_failures():
+    """The pipeline's own failure paths, each on a scratch copy with the module globals it
+    reads swapped for the run: a dry run whose driver cannot build an asset, an output
+    truncated on the 0x800 grid, an out/ archive from an older run, an interrupted package.
+    Returns the number of failed checks."""
+    import tempfile
+    g, bad = globals(), 0
+
+    def swapped(**names):
+        saved = {k: g[k] for k in names}
+        g.update(names)
+        return saved
+
+    def report(ok, text):
+        print(f"  [{'ok' if ok else 'FAIL'}] {text}")
+        return 0 if ok else 1
+
+    with tempfile.TemporaryDirectory() as tmp:
+        # A dry run never calls Save(), so a build error is all that says the archive will not save.
+        def fake_run(errors):
+            line = json.dumps({"status": "ok", "assets": 1, "rwtx_overrides": 0,
+                               "leftover_occurrences": 0, "build_errors": errors})
+            return lambda *a, **k: subprocess.CompletedProcess(a, 0, line + "\n", "")
+        real_run = subprocess.run
+        try:
+            subprocess.run = fake_run(["MODL:x: boom"])
+            failed = convert_archive("boot.HIP", 1, True)["status"]
+            subprocess.run = fake_run([])
+            clean = convert_archive("boot.HIP", 1, True)["status"]
+        finally:
+            subprocess.run = real_run
+        bad += report((failed, clean) == ("failed", "residue"),
+                      f"convert: a dry run with build errors fails ({failed}), without residue ({clean})")
+
+        # A truncated output whose length is still on the grid: verify reports it, never raises.
+        with open(os.path.join(OUTDIR, "boot.HIP"), "rb") as fh:
+            d = fh.read()
+        os.makedirs(os.path.join(tmp, "out"))
+        with open(os.path.join(tmp, "out", "boot.HIP"), "wb") as fh:
+            fh.write(d[:len(d) // 2 // 0x800 * 0x800])
+        saved = swapped(OUTDIR=os.path.join(tmp, "out"))
+        try:
+            rc = verify({"mod:boot.HIP": dict(load_ledger()["mod:boot.HIP"])})
+        except Exception as ex:
+            rc = repr(ex)
+        finally:
+            g.update(saved)
+        bad += report(rc == 1, f"verify: a truncated output on the 0x800 grid fails (rc {rc})")
+
+        # out/ from an older run: the last real conversion failed, or the driver changed since.
+        st = os.stat(os.path.join(MOD_ROOT, "boot.HIP"))
+        rec = {"key": "mod:boot.HIP", "rel": "boot.HIP", "residue_only": False,
+               "src_size": st.st_size, "src_mtime": int(st.st_mtime), "driver_sig": driver_sig()}
+        log = os.path.join(tmp, "convert-log.jsonl")
+        saved = swapped(CONVERT_LOG=log)
+        try:
+            verdicts = []
+            for status, sig in (("ok", rec["driver_sig"]), ("failed", rec["driver_sig"]), ("ok", "0:0")):
+                with open(log, "w", encoding="utf-8") as fh:
+                    fh.write(json.dumps(dict(rec, status=status, driver_sig=sig)) + "\n")
+                verdicts.append("boot.HIP" in stale_outputs(["boot.HIP"]))
+        finally:
+            g.update(saved)
+        bad += report(verdicts == [False, True, True],
+                      f"package: out/ is stale after a failed conversion or a changed driver {verdicts}")
+
+        # An interrupted package leaves the previous one whole; a finished one replaces it.
+        pkg = os.path.join(tmp, "package")
+        os.makedirs(pkg)
+        for name in ("manifest.json", "old.bin"):
+            open(os.path.join(pkg, name), "wb").close()
+        src = os.path.join(tmp, "a.bin")
+        with open(src, "wb") as fh:
+            fh.write(b"new")
+
+        def refuse(_raw):
+            raise ValueError("no room for the cave")
+        saved = swapped(PACKAGE_DIR=pkg, verify=lambda _recs: 0, stale_outputs=lambda _rels: {},
+                        package_plan=lambda _x=None: ({"default.xbe": ("patched", src)}, []),
+                        xbe_patch=refuse)
+        try:
+            rc_bad = package({})
+            kept = sorted(os.listdir(pkg)) == ["manifest.json", "old.bin"] and not os.path.exists(pkg + ".new")
+            g["package_plan"] = lambda _x=None: ({"a.bin": ("retail", src)}, [])
+            rc_ok = package({})
+            swapped_in = sorted(os.listdir(pkg)) == ["a.bin", "manifest.json"]
+        finally:
+            g.update(saved)
+        bad += report((rc_bad, kept, rc_ok, swapped_in) == (2, True, 0, True),
+                      f"package: an xbe that refuses its patch leaves the old package ({rc_bad}, {kept}); "
+                      f"a finished one replaces it ({rc_ok}, {swapped_in})")
+    return bad
 
 
 def selftest():
@@ -7198,6 +7300,7 @@ def selftest():
     print(f"  [{'ok' if ok else 'FAIL'}] package plan --xmv: {len(bink)} ports replace retail's "
           f"or join it ({len(xplan)} files); one missing refuses")
     bad += 0 if ok else 1
+    bad += selftest_tool_failures()
     # F69, F70: the package's xbe is retail's with XAPI's media check made a jmp (or it leaves
     # for the dashboard on any disc nothing authenticates) and zUIFont's SetText/Visible
     # reading its text id as the param's bits, as the GameCube does (or every SetText blanks).
@@ -7580,6 +7683,15 @@ def verify(recs):
         ident = lambda es: Counter((e["id"], e["type"], e["name"]) for e in es)
         if ident(oe) != ident(se):
             problems.append("asset identity (id, type, name) differs from the source")
+        past = sum(payload(data, e["off"], e["size"]) is None for e in oe)
+        if past:
+            problems.append(f"{past} payloads run past the end of the file (truncated)")
+        if problems:
+            # A structurally broken output: the per-family checks below slice payloads
+            # and would raise on it, hiding the reason. Report it as it is.
+            bad.append(rel)
+            print(f"  ! {rel}: " + "; ".join(problems))
+            continue
         # Declared, not failed: an asset of a convertible type whose bytes came out
         # exactly as the GameCube wrote them was either passed through by the driver
         # (a class IP lacks or could not round-trip) or is endian-neutral. Nothing
@@ -7784,7 +7896,10 @@ def text_font_only(root, en, used_only=True):
         for e in parse_ahdr(d):
             if e["type"] != "TEXT":
                 continue
-            s = text_body(payload(d, e["off"], e["size"]), en)
+            b = payload(d, e["off"], e["size"])
+            if b is None or len(b) < 4:
+                continue        # a truncated archive: verify reports it per archive
+            s = text_body(b, en)
             where[e["name"]].add(rel)
             if rel == "font.HIP":
                 defs[e["name"]] = s.rstrip(b"\0")
@@ -8550,14 +8665,41 @@ def package_plan(xmv_dir=None):
     return plan, sorted(excluded)
 
 
+def stale_outputs(rels):
+    """{rel: why} for each converted archive out/ may hold from an older run: verify
+    reads the bytes, not which run wrote them, so a conversion that failed (a timeout
+    before Save) leaves the previous driver's output passing it. Judged by the last real
+    conversion's record - the one that wrote out/ - against today's source and driver."""
+    log = load_convert_log(residue_only=False)
+    stale = {}
+    for rel in rels:
+        prev = log.get("mod:" + rel)
+        try:
+            st = os.stat(os.path.join(MOD_ROOT, rel))
+        except OSError:
+            st = None
+        if prev is None:
+            stale[rel] = "no conversion record"
+        elif prev.get("status") != "ok":
+            stale[rel] = f"last conversion {prev.get('status')}: {prev.get('error')}"
+        elif st is None or (prev.get("src_size"), prev.get("src_mtime")) != (st.st_size, int(st.st_mtime)):
+            stale[rel] = "source changed since its conversion"
+        elif prev.get("driver_sig") != driver_sig(*(prev.get(k) for k in (
+                "rwtx_dir", "sound_dir", "geom_dir", "csn_dir", "text_dir"))):
+            stale[rel] = "driver or an emit index changed since its conversion"
+    return stale
+
+
 def package(recs, xmv_dir=None):
     """`package [--xmv DIR]`: write the merged tree to PACKAGE_DIR, and manifest.json beside it.
 
     Refuses unless `verify` passes - a package is the sweep's artifact, and verify is
     what says the sweep is whole - and unless the converted archives are exactly the
     ledger's valid mod archives the plan keeps; with --xmv, unless every port is there
-    and rebuilds byte-exact (`xmv --oracle` is the full check). Rebuilt from scratch each
-    run; a PACKAGE_DIR without our manifest.json is not ours to delete, so it refuses."""
+    and rebuilds byte-exact (`xmv --oracle` is the full check); and unless out/ is the last
+    good conversion of today's source and driver (stale_outputs). Rebuilt from scratch each
+    run into PACKAGE_DIR.new and swapped in whole; a PACKAGE_DIR without our manifest.json
+    is not ours to delete, so it refuses."""
     try:
         plan, excluded = package_plan(xmv_dir)
         for rel, (source, path) in plan.items():
@@ -8582,41 +8724,69 @@ def package(recs, xmv_dir=None):
     if rc:
         print(f"package: verify exited {rc} - nothing packaged", file=sys.stderr)
         return rc
+    stale = stale_outputs(sorted(got))
+    if stale:
+        for rel, why in sorted(stale.items())[:10]:
+            print(f"  ! {rel}: {why}", file=sys.stderr)
+        print(f"package: {len(stale)} archives in out/ are not the last good conversion of "
+              f"today's source and driver - re-run convert", file=sys.stderr)
+        return 2
 
+    # Built beside the old package and swapped in whole: an interrupted run (a full disk,
+    # an xbe that refuses its patch, Ctrl-C) leaves the previous package as it was. The
+    # marker makes a leftover .new ours to delete - nothing else is.
     manifest_path = os.path.join(PACKAGE_DIR, "manifest.json")
-    if os.path.exists(PACKAGE_DIR):
-        if not os.path.exists(manifest_path):
-            print(f"package: {PACKAGE_DIR} exists without a manifest.json - not ours, "
-                  f"refusing to replace it", file=sys.stderr)
+    if os.path.exists(PACKAGE_DIR) and not os.path.exists(manifest_path):
+        print(f"package: {PACKAGE_DIR} exists without a manifest.json - not ours, "
+              f"refusing to replace it", file=sys.stderr)
+        return 2
+    staging = PACKAGE_DIR + ".new"
+    marker = os.path.join(staging, ".hport-partial")
+    if os.path.exists(staging):
+        if not os.path.exists(marker):
+            print(f"package: {staging} exists without our marker - not ours, refusing",
+                  file=sys.stderr)
             return 2
-        shutil.rmtree(PACKAGE_DIR)
+        shutil.rmtree(staging)
+    os.makedirs(staging)
+    open(marker, "wb").close()
 
     files, by_source = [], Counter()
     t0 = time.time()
-    for rel in sorted(plan):
-        source, src = plan[rel]
-        dst = os.path.join(PACKAGE_DIR, *rel.split("/"))
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
-        h, size = hashlib.sha1(), 0
-        with open(src, "rb") as fi, open(dst, "wb") as fo:
-            chunks = [xbe_patch(fi.read())] if source == "patched" else \
-                iter(lambda: fi.read(1 << 20), b"")
-            for chunk in chunks:
-                h.update(chunk)
-                fo.write(chunk)
-                size += len(chunk)
-        files.append({"rel": rel, "source": source, "size": size, "sha1": h.hexdigest()})
-        by_source[source] += size
+    try:
+        for rel in sorted(plan):
+            source, src = plan[rel]
+            dst = os.path.join(staging, *rel.split("/"))
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            h, size = hashlib.sha1(), 0
+            with open(src, "rb") as fi:
+                chunks = [xbe_patch(fi.read())] if source == "patched" else \
+                    iter(lambda: fi.read(1 << 20), b"")
+                with open(dst, "wb") as fo:
+                    for chunk in chunks:
+                        h.update(chunk)
+                        fo.write(chunk)
+                        size += len(chunk)
+            files.append({"rel": rel, "source": source, "size": size, "sha1": h.hexdigest()})
+            by_source[source] += size
+    except (ValueError, OSError) as ex:
+        shutil.rmtree(staging, ignore_errors=True)
+        print(f"package: {ex} - nothing packaged, {PACKAGE_DIR} left as it was", file=sys.stderr)
+        return 2
     total = sum(by_source.values())
     # Every retail game file is in the plan under its own rel - as itself or replaced.
     retail_bytes = sum(os.path.getsize(os.path.join(GAME_ROOT, rel)) for rel in plan
                        if os.path.exists(os.path.join(GAME_ROOT, rel)))
-    with open(manifest_path, "w", encoding="utf-8") as fh:
+    with open(os.path.join(staging, "manifest.json"), "w", encoding="utf-8") as fh:
         json.dump({"retail_root": GAME_ROOT, "mod_root": MOD_ROOT, "total_bytes": total,
                    "bytes_by_source": dict(by_source),
                    "files": files,
                    "excluded": [{"rel": rel, "reason": why} for rel, why in excluded]},
                   fh, indent=1)
+    os.remove(marker)
+    if os.path.exists(PACKAGE_DIR):
+        shutil.rmtree(PACKAGE_DIR)
+    os.replace(staging, PACKAGE_DIR)
 
     gib = lambda n: f"{n / 2**30:.3f} GiB"
     print(f"\npackage: {len(files)} files, {gib(total)} ({total:,} B) in {time.time() - t0:.0f} s "
@@ -8702,6 +8872,18 @@ def main():
                          "includes inline (python hport.py text --emit DIR, F71)")
     args = ap.parse_args()
 
+    # A flag the verb never reads is a silent no-op (`verify --tsv x` writes nothing): say so.
+    takes = {"scan": "force", "convert": "all archive csn force geom residue_only rwtx sound text timeout",
+             "compare": "tsv converted", "classify": "tsv", "jsp": "tsv", "rwtx": "emit oracle",
+             "sound": "tsv emit oracle", "geom": "tsv emit oracle", "csn": "tsv emit oracle",
+             "text": "emit", "package": "xmv", "xmv": "emit oracle"}
+    ignored = [f"--{k.replace('_', '-')}" for k, v in vars(args).items()
+               if k not in ("verb", "selftest") and v != ap.get_default(k)
+               and (args.selftest or k not in takes.get(args.verb, "").split())]
+    if ignored:
+        print(f"{'--selftest' if args.selftest else args.verb}: ignoring {' '.join(ignored)}",
+              file=sys.stderr)
+
     if args.selftest:
         return selftest()
 
@@ -8734,7 +8916,14 @@ def main():
         "package": lambda: package(recs, args.xmv),
         "xmv": lambda: (xmv_transcode_verb if args.emit or args.oracle else xmv_verb)(recs, args),
     }
-    return verbs[args.verb]()
+    try:
+        return verbs[args.verb]()
+    except Exception:
+        # Uncaught, Python exits 1 - convert's "leftover", verify's "failed". A crash is neither.
+        import traceback
+        traceback.print_exc()
+        print(f"{args.verb}: internal error (exit 2)", file=sys.stderr)
+        return 2
 
 
 def scan(recs, args):

@@ -309,14 +309,15 @@ python hport.py compare                         # mod payload vs retail twin (Ph
 python hport.py compare --converted             # every IP-converted asset vs retail twin (Phase 1/2)
 python hport.py classify                        # what each residue payload IS (Phase 3)
 python hport.py classify --tsv tmp/classify.tsv # ...with the per-occurrence detail
-python hport.py rwtx --emit tmp/rwtx            # transcode the textures (Phase 3.1)
-python hport.py convert --all --rwtx tmp/rwtx   # ...and sweep them into out/
-python hport.py rwtx --oracle                   # decode every transcode against its retail twin
+python hport.py rwtx --emit tmp/rwtx --oracle   # transcode the textures and check them (Phase 3.1)
 python hport.py sound --emit tmp/sound --oracle # transcode the sound and check it (Phase 3.2)
 python hport.py geom --emit tmp/geom --oracle   # re-encode native geometry and check it
 python hport.py csn --emit tmp/csn --oracle     # convert the cutscenes and check them
-python hport.py convert --all --rwtx tmp/rwtx --sound tmp/sound --geom tmp/geom --csn tmp/csn   # sweep all four into out/
-python hport.py package                         # the merged tree in package/, with manifest.json (Phase 5)
+python hport.py text --emit tmp/text            # TEXT, pause backdrop, PIPT/PLAT fixes (F71, F82-F84)
+python hport.py xmv --emit tmp/xmv --oracle     # the mod's Bink video as XMV (needs ffmpeg)
+python hport.py convert --all --rwtx tmp/rwtx --sound tmp/sound --geom tmp/geom --csn tmp/csn --text tmp/text   # sweep all five into out/
+python hport.py verify                          # package refuses unless this passes
+python hport.py package --xmv tmp/xmv           # the merged tree in package/, with manifest.json (Phase 5)
 
 python gate_phase1.py         # the Phase 1 gate (--fast skips the full-tree sweep)
 bash build.sh                 # build IndustrialPark and the driver
@@ -343,6 +344,7 @@ patches and the pin.
 ```bash
 git clone --recursive https://github.com/igorseabra4/IndustrialPark /e/Downloads/BFBB-DELUXE-vendor/IndustrialPark
 git -C /e/Downloads/BFBB-DELUXE-vendor/IndustrialPark checkout ac789ea   # v2026.03.06
+git -C /e/Downloads/BFBB-DELUXE-vendor/IndustrialPark submodule update --init --recursive   # the submodules at the pin's commits
 nuget restore /e/Downloads/BFBB-DELUXE-vendor/IndustrialPark/IndustrialPark.sln
 bash build.sh
 ```

@@ -39,14 +39,34 @@ namespace BfbbConvert
         /// <summary>Assets that fail to serialize for the target platform.</summary>
         public readonly List<string> BuildErrors = new List<string>();
 
-        /// <summary>Replacement payloads from `hport rwtx --emit` (RWTX) and `hport
-        /// sound --emit` (SND, SNDS, SNDI), keyed by assetID - the name predates sound. Not by name: a name is not unique inside an archive, and hb/hb10.HOP
+        /// <summary>Replacement payloads from every `hport VERB --emit` index (--rwtx,
+        /// --sound, --geom, --csn, --text), keyed by assetID - the name predates sound. Not by name: a name is not unique inside an archive, and hb/hb10.HOP
         /// ships two different textures as one, which a name key gave one payload.
         /// Python owns the byte-level transcode because it owns the format facts
         /// (FORMAT.md); the driver only substitutes them. It has to be the driver,
         /// because Python has no HIP/HOP writer, and a re-encode changes payload size,
         /// so offsets, padding and the AHDR all have to move.</summary>
         public readonly Dictionary<uint, byte[]> RwtxOverrides = new Dictionary<uint, byte[]>();
+
+        /// <summary>The flag whose index each override came from. A row substitutes only an
+        /// asset of a type its flag emits (FlagTypes), so a wrong id in one index cannot
+        /// replace another family's asset: it stays unapplied, and hport's count check fails.</summary>
+        public readonly Dictionary<uint, string> OverrideFlag = new Dictionary<uint, string>();
+
+        /// <summary>What each emit writes, measured from the indexes (2026-10-08): --rwtx
+        /// RWTX and F75's platform MODLs; --sound SND, SNDS, SNDI; --geom MODL and the clump
+        /// and collision JSP (JSPInfo with them); --csn CSN, CTOC; --text TEXT, UI, PIPT, PLAT.</summary>
+        private static readonly Dictionary<string, AssetType[]> FlagTypes = new Dictionary<string, AssetType[]>
+        {
+            { "--rwtx", new[] { AssetType.Texture, AssetType.Model } },
+            { "--sound", new[] { AssetType.Sound, AssetType.SoundStream, AssetType.SoundInfo } },
+            { "--geom", new[] { AssetType.Model, AssetType.JSP, AssetType.JSPInfo } },
+            { "--csn", new[] { AssetType.Cutscene, AssetType.CutsceneTableOfContents } },
+            { "--text", new[] { AssetType.Text, AssetType.UserInterface, AssetType.PipeInfoTable, AssetType.Platform } },
+        };
+
+        private bool FlagAllows(uint id, AssetType type) =>
+            OverrideFlag.TryGetValue(id, out string flag) && Array.IndexOf(FlagTypes[flag], type) >= 0;
 
         /// <summary>assetIDs whose payload was replaced. IsUnconvertable matches
         /// AssetGeneric, so without this a substituted texture would GAIN a residue
@@ -98,7 +118,7 @@ namespace BfbbConvert
             // here rather than letting IP parse it is the same passthrough seam as the
             // catch below, pointed at the transcoded classes on purpose: a row that
             // named the wrong id must not replace an asset of any other kind.
-            if (IsTranscodable(AHDR.assetType)
+            if (IsTranscodable(AHDR.assetType) && FlagAllows(AHDR.assetID, AHDR.assetType)
                 && RwtxOverrides.TryGetValue(AHDR.assetID, out byte[] replacement))
             {
                 Substituted.Add(AHDR.assetID);
@@ -107,7 +127,7 @@ namespace BfbbConvert
             // A source edit: the row is the mod's own bytes with a field changed (F83: the
             // moon's colour), so it replaces the source and IP converts it as it would the
             // original - build test included. Python writes no Xbox PLAT (F66's union).
-            if (IsSourceEdit(AHDR.assetType)
+            if (IsSourceEdit(AHDR.assetType) && FlagAllows(AHDR.assetID, AHDR.assetType)
                 && RwtxOverrides.TryGetValue(AHDR.assetID, out byte[] edited))
             {
                 Substituted.Add(AHDR.assetID);

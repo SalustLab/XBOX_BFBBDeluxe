@@ -218,8 +218,9 @@ namespace BfbbConvert
                     continue;
                 if (!normalized.EndsWith("/" + parts[0], StringComparison.Ordinal))
                     continue;
-                archive.RwtxOverrides[uint.Parse(parts[1])] =
-                    File.ReadAllBytes(Path.Combine(dir, parts[2]));
+                uint id = uint.Parse(parts[1]);
+                archive.RwtxOverrides[id] = File.ReadAllBytes(Path.Combine(dir, parts[2]));
+                archive.OverrideFlag[id] = flag;
             }
         }
 
