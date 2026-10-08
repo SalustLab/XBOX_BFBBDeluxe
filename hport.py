@@ -8454,15 +8454,18 @@ def bloom_scenes():
 def bloom_strength(scene):
     """F76: the bloom strength the package gives a scene of bloom_scenes()."""
     return XBE_BLOOM_SCENE.get(scene, XBE_BLOOM_WORLD.get(scene[:2], XBE_BLOOM_WORLD[None]))
-# The user's decision (2026-09-29): 0.2 everywhere the bloom is not 0. The wrapper calls the table and
+# The user's decision: 0.2 everywhere the bloom is not 0 (2026-09-29), then no bloom at all (2026-10-08,
+# "nao gostei" of 0.2) - 0 is retail's own value for its snow (SM02/SM03). The wrapper calls the table and
 # retail's compare tree as a subroutine (the tree only compares, stores [0x381c28] and returns - no
-# stack use, no other writer of the float) and then turns any non-zero result into 0.2.
+# stack use, no other writer of the float) and then turns any non-zero result into XBE_BLOOM_ALL.
+# The per-scene table stays: setting XBE_BLOOM_ALL back to a non-zero value restores the run's tuning.
+XBE_BLOOM_ALL = 0.0
 XBE_BLOOM_WRAP = 26
 _B = XBE_BLOOM_AT + XBE_BLOOM_WRAP
 XBE_BLOOM_HOOK = bytes.fromhex(
     "e8" + struct.pack("<i", _B - (XBE_BLOOM_AT + 5)).hex() +   # call the table + retail's tree
     "8b0d281c3800" "85c9" "740a"                # ecx = the bloom; 0 -> leave it
-    "c705281c3800" + struct.pack("<f", 0.2).hex() + "c3" +   # else [0x381c28] = 0.2; ret
+    "c705281c3800" + struct.pack("<f", XBE_BLOOM_ALL).hex() + "c3" +   # else [0x381c28] = XBE_BLOOM_ALL; ret
     "a1005e2a00" "8b00"                         # eax = the scene id (the two instructions replaced)
     "56" "be" + struct.pack("<I", 0x10000 + _B + 45).hex() +   # push esi; esi = rows
     "8b0e" "85c9" "7414" "39c1" "7405"          # next: ecx = id; jz 0 -> retail's; cmp; je found
