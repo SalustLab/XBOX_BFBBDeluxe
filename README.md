@@ -1,6 +1,6 @@
 # XBOX_BFBBDeluxe
 
-Pipeline and durable state for porting the **Battle for Bikini Bottom DELUXE 1.0.5**
+Pipeline and durable state for porting the **Battle for Bikini Bottom DELUXE 1.1**
 mod from its only existing platform (GameCube) to the **original Xbox**.
 
 The mod exists for GameCube alone. There is no Xbox build and no prior port. This
@@ -273,7 +273,13 @@ Dimension's paper cards and sheets flickered while the camera moved, on the Xbox
 HILogo a stub — 244 archives. The whole chain re-ran on it: every emit and oracle as before (textures
 texel-exact 12,658/12,658, PCM 1,975/1,975, geometry 1,224 re-encoded and cutscenes 81, 0 refused), `convert`
 244 ok, `verify` 244 ok, `--selftest` OK, gate 88/88, package 278 files, 2.446 GiB, boot check PASS.
-The console test is next, the user's: `tmp/bfbb-deluxe-1.0.5.xiso` (sha1 `b0cfc8ba4065d695e92c97e458c110a0d6a3a98b`, the boot-checked image).
+**DELUXE 1.1 (2026-10-09).** The input moved to the author's 1.1: 45 archives and `tak.bik` changed (the
+intro merged into the opening FMV), and for the first time the mod is not data only: `mod.json` patches
+`main.dol` (IPS), so Free Bubble Bowl Aim and Floaty Bubble Spin read two flag bytes the data sets, where
+1.0.5 poked PowerPC code. The xbe mirrors that patch exactly (F86). The chain re-ran: every emit and oracle,
+`convert` 244 ok, `verify` 244 ok, `--selftest` 90 OK, gate 88/88 (3,819 occurrences), package 278 files,
+2.492 GiB, boot check PASS. The console test is next, the user's: `tmp/bfbb-deluxe-1.1.xiso` (sha1
+`fee7a944f289c85004174155f8a893de4e172379`, the boot-checked image).
 
 ## Layout
 

@@ -32,7 +32,7 @@ from collections import Counter, defaultdict
 # ---------------------------------------------------------------- constants
 
 GAME_ROOT = r"E:\Downloads\Nickelodeon SpongeBob SquarePants - Battle for Bikini Bottom (USA)"
-MOD_ROOT = os.path.join(GAME_ROOT, "Battle for Bikini Bottom DELUXE [1.0.5]", "files")
+MOD_ROOT = os.path.join(GAME_ROOT, "Battle for Bikini Bottom DELUXE [1.1]", "files")
 WORKDIR = r"E:\Downloads\BFBB-DELUXE-Xbox-Port"
 LEDGER = os.path.join(WORKDIR, "ledger.jsonl")
 # F75: the retail GameCube disc the mod lies over (GQPE78 rev 0), read-only - the proof that
@@ -47,8 +47,8 @@ CONVERT_LOG = os.path.join(WORKDIR, "convert-log.jsonl")
 DRIVER = os.path.join(WORKDIR, "build", "bfbbconvert.exe")
 
 # Directories under GAME_ROOT that do not belong to the game (never scan/package).
-NOT_GAME = {"Battle for Bikini Bottom DELUXE [1.0.5]", "Battle for Bikini Bottom DELUXE [1.0.3]",
-            "BFBB-DELUXE-Xbox-Port"}
+NOT_GAME = {"Battle for Bikini Bottom DELUXE [1.1]", "Battle for Bikini Bottom DELUXE [1.0.5]",
+            "Battle for Bikini Bottom DELUXE [1.0.3]", "BFBB-DELUXE-Xbox-Port"}
 # Files under GAME_ROOT that do not belong to the game either (package lists them as excluded).
 NOT_GAME_FILES = {"CLAUDE.md"}
 
@@ -7312,7 +7312,8 @@ def selftest():
     want = [0x108, 0x109, *cave, *range(0x8B47, 0x8B5F), *range(0x91A9, 0x91B0), *range(0x3744B, 0x37451),
             0x10674D, *range(0x10674F, 0x106754), 0x1067A6, *range(0x1067A8, 0x1067AD), 0x1A747A,
             *range(0xF4380, 0xF4387), *range(0xF4670, 0xF4678), *range(0x16359C, 0x1635A1), *range(0x100E35, 0x100E3A),
-            *range(0x130057, 0x13005D), *range(0x130071, 0x130076), *range(0xB5C66, 0xB5C6E), *range(0x9B983, 0x9B98B)]
+            *range(0x130057, 0x13005D), *range(0x130071, 0x130076), *range(0xB5C66, 0xB5C6E), *range(0x9B983, 0x9B98B),
+            *range(0x1B5EF, 0x1B5F5), *range(0x3E230, 0x3E267)]
     ok = (diff == sorted(want) and (raw[0x1A747A], got[0x1A747A]) == (0x7D, 0xEB)
           and got[0x10674D:0x106754] == got[0x1067A6:0x1067AD] == bytes.fromhex("8b009090909090"))
     try:
@@ -7418,6 +7419,19 @@ def selftest():
           and struct.unpack_from("<I", got, 0x108)[0] == XBE_HEADERS == 0xE80)
     print(f"  [{'ok' if ok else 'FAIL'}] xbe boss pickups: a health pickup the scene does not have is "
           f"skipped (b102, b202 drop HEALTH_01-03; the GameCube writes near address 0)")
+    bad += 0 if ok else 1
+    # F86: DELUXE 1.1's main.dol patch, mirrored: the bowl's x0.1 (fmul at 0x2B5EF) enters the hook,
+    # skipped while the Bowl flag is set; dampen_velocity's Y (0x4E230) zeroes iff the Floaty flag
+    # is 1; both flags are the header bytes the GivePowerUp cave writes for 43487/43488, zero in the file.
+    flags = 0x10000 + XBE_FLAGS_AT
+    ok = (jmp_to(0x2B5EF, XBE_BOWL_AT) and raw[0x1B5EF:0x1B5F5] == bytes.fromhex("d80df8d52600")
+          and got[XBE_BOWL_AT:XBE_BOWL_AT + len(XBE_BOWL_HOOK)] == XBE_BOWL_HOOK
+          and got[0x3E230:0x3E238] == bytes.fromhex("803d") + struct.pack("<I", flags) + bytes.fromhex("0175")
+          and 0x4E239 + got[0x3E238] == 0x4E26A and raw[0x3E267:0x3E26A] == got[0x3E267:0x3E26A] == bytes.fromhex("897104")
+          and got[XBE_FLAGS_AT:XBE_FLAGS_AT + 2] == bytes(2)
+          and {(i, va) for i, va, *_ in XBE_POKES} >= {(43487, flags), (43488, flags + 1)})
+    print(f"  [{'ok' if ok else 'FAIL'}] xbe 1.1 flags: Free Bubble Bowl Aim and Floaty Bubble Spin read "
+          f"the flags GivePowerUp 43488/43487 set, as 1.1's main.dol patch does")
     bad += 0 if ok else 1
     # F83: b106/b109's moon PIPT gains b108's IgnoreFog entry. The writer is IP's AssetPIPT: out/
     # holds either IP's table (un-swept) or this one, and the leading entries are IP's either way.
@@ -8369,6 +8383,8 @@ XBE_SNDBANK_AT = 0xDA0    # F78: after the entrail hook
 XBE_TEXTBOX_AT = 0xDD0    # F79: after the sound-bank hook
 XBE_GRUP_AT = 0xDF0       # F81: after the text-box hook; two entries, random and in order
 XBE_BOSS_AT = 0xE10       # F81: after the group hooks; two entries, Sandy and Patrick
+XBE_BOWL_AT = 0xE50       # F86: after the boss hooks
+XBE_FLAGS_AT = 0xE70      # F86: DELUXE 1.1's two flag bytes (Floaty, then Bowl), zero at boot as its sbss
 XBE_PATCHES = (
     ("media check", "e8cafdffff85c07d", "e8cafdffff85c0eb"),
     ("zUIFont Visible text id", "85c08b7424147410d900e81c6f0a00", "85c08b74241474108b009090909090"),
@@ -8425,6 +8441,15 @@ XBE_PATCHES = (
      "bb01000000e9" + struct.pack("<i", XBE_BOSS_AT - (0xC5C66 - 0x10000 + 5)).hex() + "909090"),
     ("boss pickups, Patrick", "33ff8b068b886c010000",
      "33ffe9" + struct.pack("<i", XBE_BOSS_AT + 32 - (0xAB983 - 0x10000 + 5)).hex() + "909090"),
+    # F86: DELUXE 1.1 patches main.dol (mod.json IpsPatchBase64) where 1.0.5 poked code through
+    # GivePowerUp: PlayerAbsControl's x0.1 while bowling is skipped when the Bowl flag is set
+    # (XBE_BOWL_HOOK), and dampen_velocity zeroes the Y velocity iff the Floaty flag is 1 - its
+    # two sign tests replaced, as 1.1's `li r4, 1` / `lbz r0, flag` / `bne` does.
+    ("Free Bubble Bowl Aim flag", "8b5548d80df8d52600d9542468",
+     "8b5548e9" + struct.pack("<i", XBE_BOWL_AT - (0x2B5EF - 0x10000 + 5)).hex() + "90d9542468"),
+    ("Floaty Bubble Spin flag",
+     "d94104d81ddcd42600dfe0f6c4057a07ba01000000eb0233d2d9442408d81ddcd42600dfe0f6c4057a07b801000000eb0233c03bd07403897104",
+     "803d" + struct.pack("<I", 0x10000 + XBE_FLAGS_AT).hex() + "01" "7531" + "90" * 46 + "897104"),
 )
 
 # F76: each world's retail bloom strength - the median (high) of its retail scenes' values in
@@ -8498,6 +8523,10 @@ XBE_BOSS_HOOK = bytes.fromhex(
     "83c604" "4d"
     "0f85" + struct.pack("<i", 0xAB983 - (0x10000 + XBE_BOSS_AT + 59)).hex() +
     "e9" + struct.pack("<i", 0xAB9B7 - (0x10000 + XBE_BOSS_AT + 64)).hex())
+XBE_BOWL_HOOK = bytes.fromhex(
+    "803d" + struct.pack("<I", 0x10000 + XBE_FLAGS_AT + 1).hex() + "00" "7506"   # the Bowl flag set? skip
+    "d80df8d52600"                              # else fmul [0.1], as retail
+    "e9" + struct.pack("<i", 0x2B5F5 - (0x10000 + XBE_BOWL_AT + 20)).hex())
 XBE_ENTRAIL_HOOK = bytes.fromhex(
     "c705c029370000000000"                      # the entrail count = 0
     "83ec38" "53" "8b5c2440"                    # the setup's first 8 bytes, as they were
@@ -8512,20 +8541,18 @@ def mod_new_scenes():
     return stems(MOD_ROOT) - stems(GAME_ROOT, NOT_GAME)
 
 # F73: the mod pokes memory through GivePowerUp - an index past PowerUp[2] lands at a fixed
-# GameCube address: MaxHealth, cheat_mode, and three PowerPC instructions (Free Bubble Bowl
-# Aim, Floaty Bubble Spin). The same index on the Xbox lands elsewhere; the code ones fault
-# (.text is read-only under CR0.WP, or unmapped) - the freeze on Start Game. The cave writes
-# each index's Xbox counterpart instead: (GameCube index, Xbox VA, retail byte there - None in
-# .bss, the byte written, what). A big-endian field's byte k is the Xbox's byte 3-k.
+# GameCube address: MaxHealth, cheat_mode and (F86, DELUXE 1.1) the two flag bytes its main.dol
+# patch reads; up to 1.0.5 also three PowerPC instructions, which 1.1 no longer sends. The same
+# index on the Xbox lands elsewhere (unmapped, or .text read-only under CR0.WP) - the freeze on
+# Start Game. The cave writes each index's Xbox counterpart instead: (GameCube index, Xbox VA,
+# retail byte there - None in .bss or the header, the byte written, what). A big-endian field's
+# byte k is the Xbox's byte 3-k.
 XBE_POKES = (
     (3454, 0x2A5578, None, 0x01, "MaxHealth, low byte"),
     (3451, 0x2A557B, None, 0x01, "MaxHealth, high byte"),
     (4415, 0x2A593F, None, 0x01, "cheat_mode, high byte"),
-    *((-3513420, 0x2B5EF + k, b, 0x90, "Free Bubble Bowl Aim: PlayerAbsControl's x0.1 bowling")
-      for k, b in enumerate(bytes.fromhex("d80df8d52600"))),
-    (-3402700, 0x4E265, 0x74, 0x7F, "Floaty Bubble Spin: dampen_velocity zeroes y unless it "
-                                    "turns downward (je -> jg)"),
-    (-2689338, 0xCBCAF, 0x4C, 0x40, "Floaty Bubble Spin: ForceTalkOk reads CheatPlayerSwitch"),
+    (43487, 0x10000 + XBE_FLAGS_AT, None, 0x01, "Floaty Bubble Spin flag (GameCube r13-0x700c)"),
+    (43488, 0x10000 + XBE_FLAGS_AT + 1, None, 0x01, "Free Bubble Bowl Aim flag (GameCube r13-0x700b)"),
 )
 def give_powerup_indices(data, ents, en="<"):
     """The (S32) index of every link that sends GivePowerUp (0x101). An xBaseAsset - a payload
@@ -8581,7 +8608,7 @@ def xbe_patch(raw):
         for s in sorted(bloom_scenes())) + bytes(8)
     if struct.unpack_from("<I", raw, 0x108)[0] != 0xA24 or any(raw[0xA24:text_at]) \
             or XBE_CAVE_AT + len(XBE_CAVE) > XBE_CAVE_TABLE - base or cave_end > XBE_BLOOM_AT \
-            or XBE_BLOOM_AT + len(bloom) > XBE_ENTRAIL_AT             or XBE_ENTRAIL_AT + len(XBE_ENTRAIL_HOOK) > XBE_SNDBANK_AT             or XBE_SNDBANK_AT + len(XBE_SNDBANK_HOOK) > XBE_TEXTBOX_AT             or XBE_TEXTBOX_AT + len(XBE_TEXTBOX_HOOK) > XBE_GRUP_AT             or XBE_GRUP_AT + len(XBE_GRUP_HOOK) > XBE_BOSS_AT             or XBE_BOSS_AT + len(XBE_BOSS_HOOK) > XBE_HEADERS or XBE_HEADERS > text_at:
+            or XBE_BLOOM_AT + len(bloom) > XBE_ENTRAIL_AT             or XBE_ENTRAIL_AT + len(XBE_ENTRAIL_HOOK) > XBE_SNDBANK_AT             or XBE_SNDBANK_AT + len(XBE_SNDBANK_HOOK) > XBE_TEXTBOX_AT             or XBE_TEXTBOX_AT + len(XBE_TEXTBOX_HOOK) > XBE_GRUP_AT             or XBE_GRUP_AT + len(XBE_GRUP_HOOK) > XBE_BOSS_AT             or XBE_BOSS_AT + len(XBE_BOSS_HOOK) > XBE_BOWL_AT             or XBE_BOWL_AT + len(XBE_BOWL_HOOK) > XBE_FLAGS_AT or XBE_FLAGS_AT + 2 > XBE_HEADERS or XBE_HEADERS > text_at:
         raise ValueError("xbe: the header's tail is not retail's zeros - no room for the cave")
     for _i, va, old, _new, what in XBE_POKES:
         if old is not None and raw[va - text_va + text_at] != old:
@@ -8595,6 +8622,7 @@ def xbe_patch(raw):
     out[XBE_TEXTBOX_AT:XBE_TEXTBOX_AT + len(XBE_TEXTBOX_HOOK)] = XBE_TEXTBOX_HOOK
     out[XBE_GRUP_AT:XBE_GRUP_AT + len(XBE_GRUP_HOOK)] = XBE_GRUP_HOOK
     out[XBE_BOSS_AT:XBE_BOSS_AT + len(XBE_BOSS_HOOK)] = XBE_BOSS_HOOK
+    out[XBE_BOWL_AT:XBE_BOWL_AT + len(XBE_BOWL_HOOK)] = XBE_BOWL_HOOK
     for what, old, new in XBE_PATCHES:
         old, new = bytes.fromhex(old), bytes.fromhex(new)
         hits = []

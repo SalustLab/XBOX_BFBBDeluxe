@@ -478,8 +478,8 @@ def main():
         distinct, occurrences, _runtime, unlisted = check_residue(
             recs, all_rels, base, per_archive, sweep_log, label="all")
         check(f"[all] parser distinct == {len(hard)} (FORMAT.md F13)", distinct == hard)
-        # 3818 on DELUXE 1.0.5 (3811 on 1.0.3: mn-pal emptied, 8 MODLs renamed).
-        check(f"[all] parser occurrences == 3818 (FORMAT.md F13)", occurrences == 3818,
+        # 3819 on DELUXE 1.1 (3818 on 1.0.5: +3 in ex01/rb02, -2 in b106/b305; 3811 on 1.0.3).
+        check(f"[all] parser occurrences == 3819 (FORMAT.md F13)", occurrences == 3819,
               f"got {occurrences}")
         # Derived, not observed: the one BSP, constructed as AssetJSP and so on IP's
         # unconvertible class list, with no retail twin (it needs no conversion: a generic
