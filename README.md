@@ -13,15 +13,11 @@
 
 DELUXE is one of the best things to happen to *SpongeBob SquarePants: Battle for Bikini Bottom*: new
 levels, new challenges, quality-of-life fixes, and a lot of love. It was made for the GameCube, and only
-for the GameCube. I wanted to play it on my Xbox, so I spent the last few weeks teaching the Xbox
-build of the game to read it.
+for the GameCube. I wanted to play it on my Xbox, so I ended up dedicating a week of my free time to port it!
 
-This is the result. Every archive of DELUXE 1.1 (all 244 of them) is converted to the Xbox's own
-formats: textures, sound, models, collision, cutscenes, text and video. Where DELUXE 1.1 changes the
-GameCube executable, the same change is mirrored into the Xbox one, so the mod's options work there too.
+Every archive of DELUXE 1.1 (all 244 of them) is converted to the Xbox's own formats: textures, sound, models, collision, cutscenes, text and video.
 
-> **All the content is Gravity's.** I only did the plumbing. If you enjoy this, the credit for the
-> game you're playing goes to them. Go watch their videos and leave a like.
+> **All the content is Gravity's.** I only did the plumbing. If you enjoy this, the credit for the game you're playing goes to them.
 
 ## What you need
 
@@ -128,4 +124,4 @@ bash release.sh                                # the .exe and the release zip
 
 ---
 
-<p align="center">Made with too much coffee by <b>SalustLab</b>.</p>
+<p align="center">Made by <b>SalustLab</b>.</p>
