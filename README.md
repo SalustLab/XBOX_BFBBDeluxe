@@ -87,6 +87,8 @@ it from what you own.
 Not right now. It needs the USA Xbox game and DELUXE **1.1** exactly. The checksums wouldn't match
 anything else.
 
+**Why is the bloom effect from the Xbox version missing?** because it's terrible so I got rid of it.
+
 **Antivirus complains about the .exe.**
 It's a Python program packed with PyInstaller, a combination that some antivirus engines flag by habit. The full
 source is in this repository (`patcher/salustlab_patcher.py`), and you can run it with Python
