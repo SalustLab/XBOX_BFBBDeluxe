@@ -7384,7 +7384,8 @@ def selftest():
           and raw[at:at + 5] == bytes.fromhex("687cd32600")
           and raw[0x173580 - 0x10000:0x173587 - 0x10000] == bytes.fromhex("8b34bd48053700")
           and raw[0x1735AC - 0x10000:0x1735B2 - 0x10000] == bytes.fromhex("0f8595000000")
-          and got[XBE_SNDBANK_AT:XBE_SNDBANK_AT + len(XBE_SNDBANK_HOOK)] == XBE_SNDBANK_HOOK)
+          and got[XBE_SNDBANK_AT:XBE_SNDBANK_AT + len(XBE_SNDBANK_HOOK)] == XBE_SNDBANK_HOOK
+          and got[XBE_BANKDROP_AT:XBE_BANKDROP_AT + len(XBE_BANKDROP)] == XBE_BANKDROP)
     print(f"  [{'ok' if ok else 'FAIL'}] xbe sound banks: the setup sweep drops a bank whose archive is gone "
           f"(a scene with sounds in its HIP and its HOP leaks one - retail has none, the mod 6)")
     bad += 0 if ok else 1
@@ -7416,7 +7417,7 @@ def selftest():
           and raw[0xC5C61 - 0x10000:0xC5C6E - 0x10000] == bytes.fromhex("bb010000008b078b886c010000")
           and raw[0xAB981 - 0x10000:0xAB98B - 0x10000] == bytes.fromhex("33ff8b068b886c010000")
           and got[XBE_BOSS_AT:XBE_BOSS_AT + len(XBE_BOSS_HOOK)] == XBE_BOSS_HOOK
-          and struct.unpack_from("<I", got, 0x108)[0] == XBE_HEADERS == 0xE80)
+          and struct.unpack_from("<I", got, 0x108)[0] == XBE_HEADERS == 0xF10)
     print(f"  [{'ok' if ok else 'FAIL'}] xbe boss pickups: a health pickup the scene does not have is "
           f"skipped (b102, b202 drop HEALTH_01-03; the GameCube writes near address 0)")
     bad += 0 if ok else 1
@@ -8385,6 +8386,7 @@ XBE_GRUP_AT = 0xDF0       # F81: after the text-box hook; two entries, random an
 XBE_BOSS_AT = 0xE10       # F81: after the group hooks; two entries, Sandy and Patrick
 XBE_BOWL_AT = 0xE50       # F86: after the boss hooks
 XBE_FLAGS_AT = 0xE70      # F86: DELUXE 1.1's two flag bytes (Floaty, then Bowl), zero at boot as its sbss
+XBE_BANKDROP_AT = 0xE80   # F87: the sound-bank removal, after the flags
 XBE_PATCHES = (
     ("media check", "e8cafdffff85c07d", "e8cafdffff85c0eb"),
     ("zUIFont Visible text id", "85c08b7424147410d900e81c6f0a00", "85c08b74241474108b009090909090"),
@@ -8505,8 +8507,27 @@ XBE_SNDBANK_HOOK = bytes.fromhex(
     "85ed" "740a"                               # the bank's name (ebp): none -> drop it
     "687cd32600" "e9" + struct.pack("<i", 0x1735A1 - (0x10000 + XBE_SNDBANK_AT + 14)).hex() +  # push "MNU5"; on
     "83c408"                                    # drop: pop the name lookup's two arguments
-    "c704bd4805370000000000"                    # banks[edi] = NULL (the sweep and lookups skip it)
-    "e9" + struct.pack("<i", 0x173647 - (0x10000 + XBE_SNDBANK_AT + 33)).hex())   # the next bank
+    "e9" + struct.pack("<i", XBE_BANKDROP_AT - (XBE_SNDBANK_AT + 22)).hex())   # and remove the bank
+# F87: removed and freed, not nulled. The list (0x370548, count 0x381c30) is a stack of 14 slots
+# (0x370580 starts the next table), popped one per archive at an exit; a nulled slot kept its place,
+# so each dbc1/dbc2/dbc4 quit grew the count by one until a push wrote past the 14th slot, and the
+# bank's samples stayed allocated (~2 MB a challenge: the console's free RAM 26.6 -> 22.0 MB over a
+# session, then BBC1's load ran out - crumbs, 2026-10-12; xemu survives both). Banks above slide
+# down, the count drops, edi steps back so the sweep's edi++ revisits the slot; then the bank is
+# freed as the game's own unload (0x173273-0x1732b9) frees the top one. Assembled at 0x10E80.
+XBE_BANKDROP = bytes.fromhex(
+    "ff34bd48053700"                            # push banks[edi]
+    "89f9a1301c38004839c17d11"                  # ecx = edi; eax = count - 1; ecx >= eax: done
+    "8b148d4c05370089148d4805370041ebe5"        # banks[ecx] = banks[ecx + 1]; ecx++; loop
+    "a3301c3800c704854805370000000000"          # count = eax; banks[count] = NULL
+    "4f58535657"                                # edi -= 1; eax = the bank; save ebx, esi, edi
+    "89c78b0731db85c0762b8d7734"                # for each of its [edi] samples at +0x34, 0x2c apart:
+    "8b0685c074186a006a0050e8cf0b1f00"          #   0x201aa5(sample, 0, 0)
+    "8b0650e899e71e00c70600000000"              #   0x1ff677(sample); sample = 0
+    "8b074383c62c39c372d8"
+    "8b4f0851ff15b8d23a0057ff15b8d23a0083c408"  # free(bank[8]); free(bank)
+    "5f5e5be93d271600")                         # restore; the next bank (0x173647)
+assert XBE_BANKDROP_AT == 0xE80 and len(XBE_BANKDROP) == 138
 XBE_GRUP_HOOK = bytes.fromhex(
     "85db" "7406" "f7f3" "89542418"             # random: itemCount 0 -> no divide; else as retail
     "e9" + struct.pack("<i", 0x140076 - (0x10000 + XBE_GRUP_AT + 15)).hex() +
@@ -8575,7 +8596,7 @@ XBE_POKES_IGNORED = {972356: "boot.HIP ScenePrepare x254 - GameCube 0x804AE559: 
 # The cave, in the header's zero tail (the loader maps SizeOfHeaders bytes at the base, and
 # this CPU has no NX): 0 and 1 stored as retail; else each table row (index, VA, byte) whose
 # index matches is written with CR0.WP lifted, as the GameCube's own write patches its code.
-XBE_CAVE_AT, XBE_CAVE_TABLE, XBE_HEADERS = 0xA30, 0x10A70, 0xE80
+XBE_CAVE_AT, XBE_CAVE_TABLE, XBE_HEADERS = 0xA30, 0x10A70, 0xF10
 XBE_CAVE = bytes.fromhex(
     "83f801" "7708" "c680fd472a0001" "c3"       # cmp eax, 1; ja +8; PowerUp[eax] = 1; ret
     "56" "be700a0100"                           # push esi; mov esi, XBE_CAVE_TABLE
@@ -8608,7 +8629,7 @@ def xbe_patch(raw):
         for s in sorted(bloom_scenes())) + bytes(8)
     if struct.unpack_from("<I", raw, 0x108)[0] != 0xA24 or any(raw[0xA24:text_at]) \
             or XBE_CAVE_AT + len(XBE_CAVE) > XBE_CAVE_TABLE - base or cave_end > XBE_BLOOM_AT \
-            or XBE_BLOOM_AT + len(bloom) > XBE_ENTRAIL_AT             or XBE_ENTRAIL_AT + len(XBE_ENTRAIL_HOOK) > XBE_SNDBANK_AT             or XBE_SNDBANK_AT + len(XBE_SNDBANK_HOOK) > XBE_TEXTBOX_AT             or XBE_TEXTBOX_AT + len(XBE_TEXTBOX_HOOK) > XBE_GRUP_AT             or XBE_GRUP_AT + len(XBE_GRUP_HOOK) > XBE_BOSS_AT             or XBE_BOSS_AT + len(XBE_BOSS_HOOK) > XBE_BOWL_AT             or XBE_BOWL_AT + len(XBE_BOWL_HOOK) > XBE_FLAGS_AT or XBE_FLAGS_AT + 2 > XBE_HEADERS or XBE_HEADERS > text_at:
+            or XBE_BLOOM_AT + len(bloom) > XBE_ENTRAIL_AT             or XBE_ENTRAIL_AT + len(XBE_ENTRAIL_HOOK) > XBE_SNDBANK_AT             or XBE_SNDBANK_AT + len(XBE_SNDBANK_HOOK) > XBE_TEXTBOX_AT             or XBE_TEXTBOX_AT + len(XBE_TEXTBOX_HOOK) > XBE_GRUP_AT             or XBE_GRUP_AT + len(XBE_GRUP_HOOK) > XBE_BOSS_AT             or XBE_BOSS_AT + len(XBE_BOSS_HOOK) > XBE_BOWL_AT             or XBE_BOWL_AT + len(XBE_BOWL_HOOK) > XBE_FLAGS_AT or XBE_FLAGS_AT + 2 > XBE_BANKDROP_AT or XBE_BANKDROP_AT + len(XBE_BANKDROP) > XBE_HEADERS or XBE_HEADERS > text_at:
         raise ValueError("xbe: the header's tail is not retail's zeros - no room for the cave")
     for _i, va, old, _new, what in XBE_POKES:
         if old is not None and raw[va - text_va + text_at] != old:
@@ -8619,6 +8640,7 @@ def xbe_patch(raw):
     out[XBE_BLOOM_AT:XBE_BLOOM_AT + len(bloom)] = bloom
     out[XBE_ENTRAIL_AT:XBE_ENTRAIL_AT + len(XBE_ENTRAIL_HOOK)] = XBE_ENTRAIL_HOOK
     out[XBE_SNDBANK_AT:XBE_SNDBANK_AT + len(XBE_SNDBANK_HOOK)] = XBE_SNDBANK_HOOK
+    out[XBE_BANKDROP_AT:XBE_BANKDROP_AT + len(XBE_BANKDROP)] = XBE_BANKDROP
     out[XBE_TEXTBOX_AT:XBE_TEXTBOX_AT + len(XBE_TEXTBOX_HOOK)] = XBE_TEXTBOX_HOOK
     out[XBE_GRUP_AT:XBE_GRUP_AT + len(XBE_GRUP_HOOK)] = XBE_GRUP_HOOK
     out[XBE_BOSS_AT:XBE_BOSS_AT + len(XBE_BOSS_HOOK)] = XBE_BOSS_HOOK
