@@ -9,6 +9,10 @@
 /package.new/
 /build/
 
+# Player release (patcher build output, pinned tools)
+/release/
+/patcher/bin/
+
 # Convert progress and scratch. Unlike ledger.jsonl this is derived state: it records
 # which archives have been converted, and losing it costs time, not truth - re-running
 # `hport convert` rebuilds it from the same immutable inputs.
