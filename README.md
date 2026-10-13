@@ -2,7 +2,7 @@
   <img src="cover_art/cover_xbox.png" alt="Battle for Bikini Bottom DELUXE — Xbox" width="360">
 </p>
 
-<h1 align="center">Battle for Bikini Bottom DELUXE — Xbox Port</h1>
+<h1 align="center">Battle for Bikini Bottom DELUXE - Xbox Port</h1>
 
 <p align="center">
   An unofficial port of <b>Gravity's DELUXE 1.1</b> mod from GameCube to the <b>original Xbox</b>.<br>
