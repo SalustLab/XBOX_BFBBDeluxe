@@ -32,8 +32,8 @@ from collections import Counter, defaultdict
 # ---------------------------------------------------------------- constants
 
 GAME_ROOT = r"E:\Downloads\Nickelodeon SpongeBob SquarePants - Battle for Bikini Bottom (USA)"
-MOD_ROOT = os.path.join(GAME_ROOT, "Battle for Bikini Bottom DELUXE [1.1]", "files")
-WORKDIR = r"E:\Downloads\BFBB-DELUXE-Xbox-Port"
+MOD_ROOT = os.path.join(GAME_ROOT, "Battle for Bikini Bottom DELUXE [1.1.3]", "files")
+WORKDIR = os.path.dirname(os.path.abspath(__file__))   # the repo: out/, tmp/, build/ live here
 LEDGER = os.path.join(WORKDIR, "ledger.jsonl")
 # F75: the retail GameCube disc the mod lies over (GQPE78 rev 0), read-only - the proof that
 # a mod asset is still the GameCube original.
@@ -47,7 +47,8 @@ CONVERT_LOG = os.path.join(WORKDIR, "convert-log.jsonl")
 DRIVER = os.path.join(WORKDIR, "build", "bfbbconvert.exe")
 
 # Directories under GAME_ROOT that do not belong to the game (never scan/package).
-NOT_GAME = {"Battle for Bikini Bottom DELUXE [1.1]", "Battle for Bikini Bottom DELUXE [1.0.5]",
+NOT_GAME = {"Battle for Bikini Bottom DELUXE [1.1.3]", "Battle for Bikini Bottom DELUXE [1.1]",
+            "Battle for Bikini Bottom DELUXE [1.0.5]",
             "Battle for Bikini Bottom DELUXE [1.0.3]", "BFBB-DELUXE-Xbox-Port"}
 # Files under GAME_ROOT that do not belong to the game either (package lists them as excluded).
 NOT_GAME_FILES = {"CLAUDE.md"}

@@ -3,7 +3,7 @@
 
 Player side (the default): rebuilds the Xbox port from the player's own copies of
   1. SpongeBob SquarePants: Battle for Bikini Bottom, Xbox (USA) - a folder, a Redump ISO or an XISO;
-  2. Battle for Bikini Bottom DELUXE 1.1 (GameCube) - its release folder (files/ + mod.json);
+  2. Battle for Bikini Bottom DELUXE 1.1.3 (GameCube) - its release folder (files/ + mod.json);
   3. the retail GameCube disc DELUXE is applied to (GQPE78 rev 0) - a plain .iso.
 The patch carries no game or mod data: hport's transcoders run here, on the player's files,
 and xdelta3 closes the rest. Every output file is checked against the sha1 the release
@@ -30,7 +30,7 @@ if not FROZEN:
     sys.path.insert(0, os.path.dirname(HERE))   # hport.py lives at the repo root
 import hport  # noqa: E402
 
-TITLE = "SalustLab - BFBB DELUXE 1.1 for Xbox - patcher"
+TITLE = "SalustLab - BFBB DELUXE 1.1.3 for Xbox - patcher"
 PATCH_FORMAT = 1
 EMITS = ("rwtx", "sound", "geom", "csn", "text", "xmv")
 XDVDFS_MAGIC = b"MICROSOFT*XBOX*MEDIA"
@@ -352,7 +352,7 @@ def apply(args, say):
         if p is None or sha1_file(p) != want:
             bad.append(f"{'missing' if p is None else 'different'}: {tree} {rel}")
     if bad:
-        what = {"xbox": "the Xbox game (USA)", "mod": "DELUXE 1.1"}
+        what = {"xbox": "the Xbox game (USA)", "mod": "DELUXE 1.1.3"}
         hit = sorted({b.split(": ")[1].split()[0] for b in bad})
         raise InputError("These files don't match " + " / ".join(what[h] for h in hit) + ":\n    "
                          + "\n    ".join(bad[:10]) + ("\n    ..." if len(bad) > 10 else ""))
@@ -480,7 +480,7 @@ def main():
     ap = argparse.ArgumentParser(description=TITLE)
     ap.add_argument("command", nargs="?", default="apply", choices=["apply", "build"])
     ap.add_argument("--xbox", help="Xbox game: folder, Redump ISO or XISO")
-    ap.add_argument("--deluxe", help="DELUXE 1.1 release folder (files/ + mod.json)")
+    ap.add_argument("--deluxe", help="DELUXE 1.1.3 release folder (files/ + mod.json)")
     ap.add_argument("--gc-iso", help="GameCube disc, retail, GQPE78 rev 0, plain .iso")
     ap.add_argument("--out", help="output folder (apply) / patch folder (build)")
     ap.add_argument("--xiso", action="store_true", help="also pack an XISO image")
@@ -500,7 +500,7 @@ def main():
     if interactive:
         print(f"{TITLE}\n\nDrag a file or folder into this window, then press Enter.\n")
         args.xbox = ask("1) Xbox game (folder, ISO or XISO): ")
-        args.deluxe = ask("2) DELUXE 1.1 folder (the one with files/ and mod.json): ")
+        args.deluxe = ask("2) DELUXE 1.1.3 folder (the one with files/ and mod.json): ")
         args.gc_iso = ask("3) Original GameCube .iso (GQPE78, without the mod): ")
         default_out = os.path.join(os.path.dirname(sys.executable if FROZEN else HERE),
                                    "BFBB DELUXE Xbox")

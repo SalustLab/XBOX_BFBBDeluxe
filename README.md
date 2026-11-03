@@ -5,7 +5,7 @@
 <h1 align="center">Battle for Bikini Bottom DELUXE — Xbox Port</h1>
 
 <p align="center">
-  An unofficial port of <b>Gravity's DELUXE 1.1</b> mod from GameCube to the <b>original Xbox</b>.<br>
+  An unofficial port of <b>Gravity's DELUXE 1.1.3</b> mod from GameCube to the <b>original Xbox</b>.<br>
   By <b>SalustLab</b>.
 </p>
 
@@ -16,8 +16,8 @@ levels, new challenges, quality-of-life fixes, and a lot of love. It was made fo
 for the GameCube. I wanted to play it on my Xbox, so I spent the last few weeks teaching the Xbox
 build of the game to read it.
 
-This is the result. Every archive of DELUXE 1.1 (all 244 of them) is converted to the Xbox's own
-formats: textures, sound, models, collision, cutscenes, text and video. Where DELUXE 1.1 changes the
+This is the result. Every archive of DELUXE 1.1.3 (all 244 of them) is converted to the Xbox's own
+formats: textures, sound, models, collision, cutscenes, text and video. Where DELUXE 1.1.3 changes the
 GameCube executable, the same change is mirrored into the Xbox one, so the mod's options work there too.
 
 > **All the content is Gravity's.** I only did the plumbing. If you enjoy this, the credit for the
@@ -30,7 +30,7 @@ The patcher contains **no game data and no mod data**. You bring three things yo
 | | what | format |
 |---|---|---|
 | 1 | *SpongeBob SquarePants: Battle for Bikini Bottom* — **Xbox, USA** | game folder, Redump `.iso`, or XISO |
-| 2 | **DELUXE 1.1** — the release you downloaded from Gravity | the folder with `files/` and `mod.json` |
+| 2 | **DELUXE 1.1.3** — the release you downloaded from Gravity | the folder with `files/` and `mod.json` |
 | 3 | *Battle for Bikini Bottom* — **GameCube, USA (GQPE78), revision 0**, *without* the mod applied | plain `.iso` |
 
 Why the GameCube disc? Some of DELUXE's assets are the original GameCube ones, untouched. The patcher compares against the disc to find them and
@@ -54,7 +54,7 @@ says *Done*, you have exactly the same build I tested.
 Prefer the command line?
 
 ```
-SalustLab-BFBB-DELUXE-Xbox-Patcher.exe --xbox "BFBB Xbox.iso" --deluxe "Battle for Bikini Bottom DELUXE [1.1]" ^
+SalustLab-BFBB-DELUXE-Xbox-Patcher.exe --xbox "BFBB Xbox.iso" --deluxe "Battle for Bikini Bottom DELUXE [1.1.3]" ^
     --gc-iso "BFBB GameCube.iso" --out "BFBB DELUXE Xbox" --xiso
 ```
 
@@ -88,7 +88,7 @@ No, and that's on purpose. Sharing the game or the mod isn't mine to do. The pat
 it from what you own.
 
 **Does it work with the PAL Xbox game, or other DELUXE versions?**
-Not right now. It needs the USA Xbox game and DELUXE **1.1** exactly. The checksums wouldn't match
+Not right now. It needs the USA Xbox game and DELUXE **1.1.3** exactly. The checksums wouldn't match
 anything else.
 
 **Antivirus complains about the .exe.**

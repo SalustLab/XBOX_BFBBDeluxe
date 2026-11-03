@@ -280,6 +280,10 @@ intro merged into the opening FMV), and for the first time the mod is not data o
 `convert` 244 ok, `verify` 244 ok, `--selftest` 90 OK, gate 88/88 (3,819 occurrences), package 278 files,
 2.492 GiB, boot check PASS. The console test is next, the user's: `tmp/bfbb-deluxe-1.1.xiso` (sha1
 `fee7a944f289c85004174155f8a893de4e172379`, the boot-checked image).
+**DELUXE 1.1.3 (2026-11-02).** The input moved to the author's 1.1.3: data only (its `main.dol` IPS is 1.1's,
+byte for byte), 24 archives and four FMVs changed, no new GivePowerUp poke. The chain re-ran: every emit and
+oracle, `convert` 244 ok, `verify` 244 ok, `--selftest` OK, gate 88/88 (3,819 occurrences), package 278 files,
+2.624 GiB, release 1.1. Images and the boot check not yet redone.
 
 ## Layout
 
@@ -348,10 +352,10 @@ GPL-3.0 third-party code and does not belong in git. What the repository keeps i
 patches and the pin.
 
 ```bash
-git clone --recursive https://github.com/igorseabra4/IndustrialPark /e/Downloads/BFBB-DELUXE-vendor/IndustrialPark
-git -C /e/Downloads/BFBB-DELUXE-vendor/IndustrialPark checkout ac789ea   # v2026.03.06
-git -C /e/Downloads/BFBB-DELUXE-vendor/IndustrialPark submodule update --init --recursive   # the submodules at the pin's commits
-nuget restore /e/Downloads/BFBB-DELUXE-vendor/IndustrialPark/IndustrialPark.sln
+git clone --recursive https://github.com/igorseabra4/IndustrialPark /f/Projects/BFBB-DELUXE-vendor/IndustrialPark
+git -C /f/Projects/BFBB-DELUXE-vendor/IndustrialPark checkout ac789ea   # v2026.03.06
+git -C /f/Projects/BFBB-DELUXE-vendor/IndustrialPark submodule update --init --recursive   # the submodules at the pin's commits
+nuget restore /f/Projects/BFBB-DELUXE-vendor/IndustrialPark/IndustrialPark.sln
 bash build.sh
 ```
 
@@ -382,7 +386,7 @@ them up separately — git is not a substitute for a backup here.
 ## Known limitations
 
 - **Absolute paths are hardcoded** at the top of `hport.py` (`GAME_ROOT`,
-  `MOD_ROOT`, `WORKDIR`, `LEDGER`). A clone on another machine will not run until
+  `MOD_ROOT`, `GC_ISO`; `WORKDIR` is the repo). A clone on another machine will not run until
   those constants are edited.
 - Consequently `--selftest` only passes where the retail tree actually sits at the
   hardcoded `GAME_ROOT`: all five of its fixtures are read from there, not from

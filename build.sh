@@ -25,7 +25,7 @@ set -euo pipefail
 
 # Windows-style path (pwd -W): csc is a Windows program and would read /e/... as E:\e\...
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -W)"
-VENDOR="${BFBB_VENDOR:-E:/Downloads/BFBB-DELUXE-vendor/IndustrialPark}"
+VENDOR="${BFBB_VENDOR:-${REPO%/*}/BFBB-DELUXE-vendor/IndustrialPark}"   # the repo's sibling
 CSC="${BFBB_CSC:-C:/Program Files/dotnet/sdk/10.0.301/Roslyn/bincore/csc.exe}"
 REFASM="${BFBB_REFASM:-C:/Program Files (x86)/Reference Assemblies/Microsoft/Framework/.NETFramework/v4.8}"
 OUT="$REPO/build"

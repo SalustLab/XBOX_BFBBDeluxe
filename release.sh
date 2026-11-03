@@ -15,7 +15,7 @@ cd "$(dirname "$0")"
 ROOT="$(pwd -W 2>/dev/null || pwd)"   # pyinstaller needs a native path on Windows
 
 VER="${1:-1.0}"
-VENDOR="${BFBB_VENDOR:-/e/Downloads/BFBB-DELUXE-vendor}"
+VENDOR="${BFBB_VENDOR:-../BFBB-DELUXE-vendor}"   # the repo's sibling
 FFMPEG="${BFBB_FFMPEG:-/c/ProgramData/chocolatey/lib/ffmpeg/tools/ffmpeg}"
 NAME="SalustLab-BFBB-DELUXE-Xbox-Patcher"
 OUT="release/SalustLab-BFBB-DELUXE-Xbox-$VER"
