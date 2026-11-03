@@ -283,7 +283,8 @@ intro merged into the opening FMV), and for the first time the mod is not data o
 **DELUXE 1.1.3 (2026-11-02).** The input moved to the author's 1.1.3: data only (its `main.dol` IPS is 1.1's,
 byte for byte), 24 archives and four FMVs changed, no new GivePowerUp poke. The chain re-ran: every emit and
 oracle, `convert` 244 ok, `verify` 244 ok, `--selftest` OK, gate 88/88 (3,819 occurrences), package 278 files,
-2.624 GiB, release 1.1. Images and the boot check not yet redone.
+2.624 GiB, release 1.1, boot check PASS. The console image: `tmp/bfbb-deluxe-1.1.3.xiso` (sha1
+`552cb1fcee3568d3feb485d50edddf648339b50e`).
 
 ## Layout
 
