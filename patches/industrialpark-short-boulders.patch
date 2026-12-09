@@ -1,0 +1,37 @@
+--- a/IndustrialPark/Assets/ObjectAssets/ClickableAssets/PlaceableAssets/AssetBOUL.cs
++++ b/IndustrialPark/Assets/ObjectAssets/ClickableAssets/PlaceableAssets/AssetBOUL.cs
+@@ -61,6 +61,11 @@
+         [Category(categoryName)]
+         public AssetSingle InitNonCollideTime { get; set; }
+ 
++        // DBO5's silent BFBB boulders end at MinSoundVel. Keep that shape for the
++        // load-time build test and for cross-endian writes; links follow the payload.
++        [Browsable(false)]
++        public bool HasSoundTail { get; set; } = true;
++
+         public AssetBOUL(string assetName, Vector3 position) : base(assetName, AssetType.Boulder, BaseAssetType.Boulder, position)
+         {
+             SolidityFlags.FlagValueByte = 0;
+@@ -91,6 +96,10 @@
+                 if (game == Game.BFBB)
+                     Volume = reader.ReadSingle();
+                 MinSoundVel = reader.ReadSingle();
++                HasSoundTail = game != Game.BFBB || reader.BaseStream.Position <
++                    linkStartPosition(reader.BaseStream.Length, _links.Length);
++                if (!HasSoundTail)
++                    return;
+                 MaxSoundVel = reader.ReadSingle();
+                 if (game == Game.BFBB)
+                 {
+@@ -128,6 +137,11 @@
+             if (game == Game.BFBB)
+                 writer.Write(Volume);
+             writer.Write(MinSoundVel);
++            if (!HasSoundTail)
++            {
++                SerializeLinks(writer);
++                return;
++            }
+             writer.Write(MaxSoundVel);
+             if (game == Game.BFBB)
+             {

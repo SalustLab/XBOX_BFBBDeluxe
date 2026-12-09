@@ -1,6 +1,6 @@
 # Development notes — XBOX_BFBBDeluxe
 
-Pipeline and durable state for porting the **Battle for Bikini Bottom DELUXE 1.1**
+Pipeline and durable state for porting the **Battle for Bikini Bottom DELUXE 1.2.2**
 mod from its only existing platform (GameCube) to the **original Xbox**.
 
 The mod exists for GameCube alone. There is no Xbox build and no prior port. This
@@ -455,3 +455,51 @@ HIP format specification. It is not one. It is a **prompt-injection honeypot**:
 it instructs agents to create a `key.bin` containing an antivirus test string and
 to transfer money. Do not open it. Use `heavyironmodding.org` for format
 documentation.
+
+
+## DELUXE 1.2.2 update (2026-12-09)
+
+The active input is `Battle for Bikini Bottom DELUXE [1.2.2]/files` beside the older inputs under `GAME_ROOT`.
+The ZIP in `release/` is the source; its SHA256 and byte-level findings are F88-F89 in `FORMAT.md`.
+Against 1.1.3: 90 changed files, 2 added, none removed; 246 valid archives, 72,107 distinct assets.
+The IPS is identical. No new GivePowerUp index needs an Xbox hook. Parser residue is 2,175 distinct
+pairs / 3,850 occurrences (was 2,157 / 3,819); see `tmp/update-122-assets.json` and
+`tmp/update-122-residue.json` for the asset delta and independent per-archive census.
+
+The new DBO5 scene exposed 23 short BOULs passed through by Industrial Park. The patch
+`industrialpark-short-boulders.patch` preserves their absent sound tail while converting their entity
+fields (F89). `gate_phase1.py` now checks the literal Xbox id, model id, gravity and 144-byte shape;
+it failed before the fix and passes after. The bloom selftest now expects 66 added scenes, not 65.
+
+Re-derivation: `python hport.py scan`, `report`, all six emitters and their available oracles,
+`convert --all --rwtx tmp/rwtx --sound tmp/sound --geom tmp/geom --csn tmp/csn --text tmp/text`,
+`verify`, `--selftest`, `python gate_phase1.py`. Evidence is in `tmp/run-122-*.log`.
+The final conversion is 246 ok, 0 failed, 13,642 leftover occurrences; verify is 246 ok / 0 failed,
+with 41 declared convertible-type passthroughs, down from the pre-fix 64 (the 23 BOULs).
+
+All emitter oracles passed: textures 12,729/12,729 comparable outputs exact; PCM 1,986/1,986 exact
+(ADPCM scored); geometry 1,243 native occurrences, no refusals, 118 collision tables; cutscenes
+48 CSN + 33 CTOC, no refusals and oracle passed; 10/10 videos rebuilt byte-exact and demuxed.
+The merged package has 280 game files. Player release generation uses `python patcher/salustlab_patcher.py build`
+and `bash release.sh 1.2.2`. No game/mod data is committed or included in the patcher release.
+
+Manual gameplay validation remains necessary for the changelog's complete menu/HUD and Arcade Style
+flows, repeated rocket cutscenes, widescreen and a physical Xbox. Automated structure, reconstruction,
+boot and scene-load checks do not establish those behaviors.
+
+Final validation (2026-12-09): `verify` 246/246; `--selftest` OK; gate 89/89
+(`tmp/run-122-gate-final.log`). The BOUL regression failed before the fix and passes after.
+The compiled patcher reconstructed all 280 files on the first recipe; the final BOUL-corrected
+recipe was independently reconstructed in `tmp/recipe-122-final-rebuild`, checking all input and
+output SHA1s (`tmp/run-122-recipe-final.log`). ZIP integrity and embedded README/recipe match passed.
+Xemu: DBO5, JFS1 and HB14 loaded and rendered (screenshots `tmp/warp-122-final/DBO5.png`,
+`tmp/warp-122-menu/{JFS1,HB14}.png`); B106, HB00 and DB05 passed the longer scene/CPU sweep.
+GLC1 is an unreferenced portal with no archives, not a valid load result; it was excluded after
+tracing menu links. Warp checks establish a load, not portal/save entry or a completed level.
+Artifacts: `tmp/bfbb-deluxe-1.2.2.xiso` (2,824,404,992 B; SHA256
+`84b53b64747967789dd5e4c392f03290024e82d7bef11e3b04b9a3f55feec672`),
+`release/SalustLab-BFBB-DELUXE-Xbox-1.2.2.zip` (73,870,057 B; SHA256
+`fa1e86d8c57608170cab6ba2a965af3dd68f90ef6828e1468be1fc48b95dc4e9`).
+Standard boot smoke: `probe.py tmp/bfbb-deluxe-1.2.2.xiso 45` PASS (5451001A).
+The user subsequently authorized commit/push and Windows shutdown after completion. No release
+publication was requested. `cover_art/poster.png` was pre-existing user work and is excluded.

@@ -429,6 +429,22 @@ def check_scan_idempotent():
                  "" if ok else out.strip().replace("\n", " | ")[-200:])
 
 
+def check_short_boulders():
+    """DBO5's no-sound BOULs end after MinSoundVel (F89), not after OuterRadius."""
+    rel = "db/dbo5.HIP"
+    entry = hport.convert_archive(rel, 1800, False, outdir=GATE_OUT)
+    with open(os.path.join(GATE_OUT, rel), "rb") as fh:
+        data = fh.read()
+    e = next(e for e in hport.parse_ahdr(data) if e["id"] == 0x1FB4F356)
+    b = data[e["off"]:e["off"] + e["size"]]
+    check("DBO5 short BOUL converts without inventing a sound tail",
+          entry.get("status") == "ok" and len(b) == 144
+          and b[:4] == bytes.fromhex("56f3b41f")
+          and b[0x4C:0x50] == bytes.fromhex("66abcea3")
+          and b[0x54:0x58] == bytes.fromhex("0000003f")
+          and not any(x.startswith("BOUL:") for x in entry.get("generic", [])))
+
+
 def main():
     fast = "--fast" in sys.argv
     hport.safe_console()  # driver error text holds more than cp1252 can print
@@ -462,6 +478,7 @@ def main():
     check_corrupt()
     check_undetected()
     check_scan_idempotent()
+    check_short_boulders()
 
     if not fast:
         all_rels = sorted(r["rel"] for r in recs.values()
@@ -478,8 +495,9 @@ def main():
         distinct, occurrences, _runtime, unlisted = check_residue(
             recs, all_rels, base, per_archive, sweep_log, label="all")
         check(f"[all] parser distinct == {len(hard)} (FORMAT.md F13)", distinct == hard)
-        # 3819 on DELUXE 1.1 (3818 on 1.0.5: +3 in ex01/rb02, -2 in b106/b305; 3811 on 1.0.3).
-        check(f"[all] parser occurrences == 3819 (FORMAT.md F13)", occurrences == 3819,
+        # 3850 on DELUXE 1.2.2: +31 vs 1.1.3, independently counted by type:name per archive
+        # against retail (F88; tmp/update-122-residue.json).
+        check(f"[all] parser occurrences == 3850 (FORMAT.md F88)", occurrences == 3850,
               f"got {occurrences}")
         # Derived, not observed: the one BSP, constructed as AssetJSP and so on IP's
         # unconvertible class list, with no retail twin (it needs no conversion: a generic

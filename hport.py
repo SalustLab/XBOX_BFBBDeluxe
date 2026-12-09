@@ -32,7 +32,7 @@ from collections import Counter, defaultdict
 # ---------------------------------------------------------------- constants
 
 GAME_ROOT = r"E:\Downloads\Nickelodeon SpongeBob SquarePants - Battle for Bikini Bottom (USA)"
-MOD_ROOT = os.path.join(GAME_ROOT, "Battle for Bikini Bottom DELUXE [1.1.3]", "files")
+MOD_ROOT = os.path.join(GAME_ROOT, "Battle for Bikini Bottom DELUXE [1.2.2]", "files")
 WORKDIR = os.path.dirname(os.path.abspath(__file__))   # the repo: out/, tmp/, build/ live here
 LEDGER = os.path.join(WORKDIR, "ledger.jsonl")
 # F75: the retail GameCube disc the mod lies over (GQPE78 rev 0), read-only - the proof that
@@ -47,7 +47,8 @@ CONVERT_LOG = os.path.join(WORKDIR, "convert-log.jsonl")
 DRIVER = os.path.join(WORKDIR, "build", "bfbbconvert.exe")
 
 # Directories under GAME_ROOT that do not belong to the game (never scan/package).
-NOT_GAME = {"Battle for Bikini Bottom DELUXE [1.1.3]", "Battle for Bikini Bottom DELUXE [1.1]",
+NOT_GAME = {"Battle for Bikini Bottom DELUXE [1.2.2]", "Battle for Bikini Bottom DELUXE [1.1.3]",
+            "Battle for Bikini Bottom DELUXE [1.1]",
             "Battle for Bikini Bottom DELUXE [1.0.5]",
             "Battle for Bikini Bottom DELUXE [1.0.3]", "BFBB-DELUXE-Xbox-Port"}
 # Files under GAME_ROOT that do not belong to the game either (package lists them as excluded).
@@ -7360,10 +7361,10 @@ def selftest():
     ok = (got[at] == 0xE9 and at + 5 + struct.unpack_from("<i", got, at + 1)[0] == XBE_BLOOM_AT
           and got[at + 5:at + 7] == b"\x90\x90" and raw[at:at + 7] == bytes.fromhex("a1005e2a008b00")
           and got[XBE_BLOOM_AT:XBE_BLOOM_AT + len(XBE_BLOOM_HOOK)] == XBE_BLOOM_HOOK
-          and set(rows) == bloom_scenes() == new | {"DB05", "HB01"} and len(new) == 65
+          and set(rows) == bloom_scenes() == new | {"DB05", "HB01"} and len(new) == 66
           and all(rows[s] == round(bloom_strength(s), 3) for s in rows)
           and (rows["DB07"], rows["DBC2"], rows["JFC1"], rows["EX21"], rows["DB05"], rows["HB01"]) == (0.0, 0.5, 0.3, 0.5, 0.2, 0.2))
-    print(f"  [{'ok' if ok else 'FAIL'}] xbe bloom: {len(rows)} scenes (the mod's 65, DB05 and HB01, cut from "
+    print(f"  [{'ok' if ok else 'FAIL'}] xbe bloom: {len(rows)} scenes (the mod's 66, DB05 and HB01, cut from "
           f"retail) take their world's retail strength (retail's table sends them to 1.0, its maximum)")
     bad += 0 if ok else 1
     # F77: every scene's setup (0x104670 - called by both loaders before setup_entrails and by
