@@ -5,7 +5,7 @@
 <h1 align="center">Battle for Bikini Bottom DELUXE - Xbox Port</h1>
 
 <p align="center">
-  An unofficial port of <b>Gravity's DELUXE 1.2.2</b> mod from GameCube to the <b>original Xbox</b>.<br>
+  An unofficial port of <b>Gravity's DELUXE 1.2.3</b> mod from GameCube to the <b>original Xbox</b>.<br>
   By <b>SalustLab</b>.
 </p>
 
@@ -15,9 +15,18 @@ DELUXE is one of the best things to happen to *SpongeBob SquarePants: Battle for
 levels, new challenges, quality-of-life fixes, and a lot of love. It was made for the GameCube, and only
 for the GameCube. I wanted to play it on my Xbox, so I ended up dedicating a week of my free time to port it!
 
-Every archive of DELUXE 1.2.2 (all 246 of them) is converted to the Xbox's own formats: textures, sound, models, collision, cutscenes, text and video.
+The port converts all 246 DELUXE 1.2.3 archives for Xbox, including textures, sound, models, collision, cutscenes, text and video.
 
 > **All the content is Gravity's.** I only did the plumbing. If you enjoy this, the credit for the game you're playing goes to them.
+
+## What's new in 1.2.3
+
+Gravity's update fixes a possible softlock in **Spatula on Ice** and lets you return to Bikini Bottom
+in **Arcade Style** without having to unpause first. It also fixes movement stutter when turning the
+camera in SpongeBob's Pineapple.
+
+In **Heist Highway**, Hans should leave you alone in the passenger seat of a robot's car. The billboards
+now move in sync with the background, and one has moved slightly.
 
 ## What you need
 
@@ -26,7 +35,7 @@ The patcher contains **no game data and no mod data**. You bring three things yo
 | | what | format |
 |---|---|---|
 | 1 | *SpongeBob SquarePants: Battle for Bikini Bottom* — **Xbox, USA** | game folder, Redump `.iso`, or XISO |
-| 2 | **DELUXE 1.2.2** — the release you downloaded from Gravity | the folder with `files/` and `mod.json` |
+| 2 | **DELUXE 1.2.3** — the release you downloaded from Gravity | the folder with `files/` and `mod.json` |
 | 3 | *Battle for Bikini Bottom* — **GameCube, USA (GQPE78), revision 0**, *without* the mod applied | plain `.iso` |
 
 Why the GameCube disc? Some of DELUXE's assets are the original GameCube ones, untouched. The patcher compares against the disc to find them and
@@ -50,7 +59,7 @@ says *Done*, you have exactly the same build I tested.
 Prefer the command line?
 
 ```
-SalustLab-BFBB-DELUXE-Xbox-Patcher.exe --xbox "BFBB Xbox.iso" --deluxe "Battle for Bikini Bottom DELUXE [1.2.2]" ^
+SalustLab-BFBB-DELUXE-Xbox-Patcher.exe --xbox "BFBB Xbox.iso" --deluxe "Battle for Bikini Bottom DELUXE [1.2.3]" ^
     --gc-iso "BFBB GameCube.iso" --out "BFBB DELUXE Xbox" --xiso
 ```
 
@@ -66,10 +75,9 @@ patcher stops and tells you exactly which file is the problem. It never touches 
 
 ## Known issues
 
-- **Validation:** previous port versions were tested on a real Xbox and on xemu. The 1.2.2 update
-  passes the conversion oracles, archive verification, regression gate and patch reconstruction.
-  Its new bonus scenes are checked in xemu; a full gameplay pass and physical Xbox validation of
-  1.2.2 are still pending. If you find something broken, please open an issue with the level and what you did.
+- **Testing** covers the Xbox data behind all six 1.2.3 fixes. A full playthrough and testing on a
+  physical Xbox are still pending for this version. If you find something broken, please open an
+  issue with the level and what you did.
 - **Videos** are encoded by my own XMV writer. If one looks or sounds off on your setup, I want to know.
 - **The prologue's sound stutters** on xemu from Plankton onwards. The retail Xbox game does the same
   thing there, so it's the emulator, not the port.
@@ -85,7 +93,7 @@ No, and that's on purpose. Sharing the game or the mod isn't mine to do. The pat
 it from what you own.
 
 **Does it work with the PAL Xbox game, or other DELUXE versions?**
-Not right now. It needs the USA Xbox game and DELUXE **1.2.2** exactly. The checksums wouldn't match
+Not right now. It needs the USA Xbox game and DELUXE **1.2.3** exactly. The checksums wouldn't match
 anything else.
 
 **Why is the bloom effect from the Xbox version missing?** Because it's terrible so I got rid of it.

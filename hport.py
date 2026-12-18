@@ -32,8 +32,10 @@ from collections import Counter, defaultdict
 # ---------------------------------------------------------------- constants
 
 GAME_ROOT = r"E:\Downloads\Nickelodeon SpongeBob SquarePants - Battle for Bikini Bottom (USA)"
-MOD_ROOT = os.path.join(GAME_ROOT, "Battle for Bikini Bottom DELUXE [1.2.2]", "files")
 WORKDIR = os.path.dirname(os.path.abspath(__file__))   # the repo: out/, tmp/, build/ live here
+DELUXE_VERSION = "1.2.3"
+MOD_FOLDER = f"Battle for Bikini Bottom DELUXE [{DELUXE_VERSION}]"
+MOD_ROOT = os.path.join(WORKDIR, "release", MOD_FOLDER, "files")
 LEDGER = os.path.join(WORKDIR, "ledger.jsonl")
 # F75: the retail GameCube disc the mod lies over (GQPE78 rev 0), read-only - the proof that
 # a mod asset is still the GameCube original.
@@ -47,7 +49,7 @@ CONVERT_LOG = os.path.join(WORKDIR, "convert-log.jsonl")
 DRIVER = os.path.join(WORKDIR, "build", "bfbbconvert.exe")
 
 # Directories under GAME_ROOT that do not belong to the game (never scan/package).
-NOT_GAME = {"Battle for Bikini Bottom DELUXE [1.2.2]", "Battle for Bikini Bottom DELUXE [1.1.3]",
+NOT_GAME = {MOD_FOLDER, "Battle for Bikini Bottom DELUXE [1.2.2]", "Battle for Bikini Bottom DELUXE [1.1.3]",
             "Battle for Bikini Bottom DELUXE [1.1]",
             "Battle for Bikini Bottom DELUXE [1.0.5]",
             "Battle for Bikini Bottom DELUXE [1.0.3]", "BFBB-DELUXE-Xbox-Port"}
@@ -6408,6 +6410,48 @@ def selftest_tool_failures():
     return bad
 
 
+def selftest_deluxe_123():
+    """F90: the six fixes in Gravity's 1.2.3 changelog, read back from the Xbox archives."""
+    def assets(rel, *types):
+        return {e["id"]: b for e, b in _entries_of(OUTDIR, rel, types)[1]}
+
+    def links(b):
+        # xBaseAsset links end the payload. Compare receive, send and destination in order.
+        if not b or len(b) < 8 or b[5] * 32 > len(b) - 8:
+            return []
+        return [struct.unpack_from("<HHI", b, i) for i in range(len(b) - b[5] * 32, len(b), 32)]
+
+    ice = assets("sm/sm05.HIP", "PKUP", "DPAT")
+    pause = assets("mn/mnu4.HIP", "UIFT")
+    port = assets("boot.HIP", "PORT").get(0xA7B146A2, b"")
+    house = assets("hb/hb02.HIP", "UIFT", "SIMP")
+    kiosk = house.get(0xF90CAC2D, b"")
+    platforms = _entries_of(OUTDIR, "hb/hb12.HIP", ("PLAT",))[1]
+    cars = [b for e, b in platforms if e["name"].startswith("ROBO_CAR_") or e["name"] == "EXIT_CAR_PLAT"]
+    ads = {e["id"]: b for e, b in platforms if e["name"].startswith("AD_")}
+    checks = [
+        ("SM05 spatula and ice dispatcher",
+         links(ice.get(0xE13AD617))[-1:] == [(0x55, 1, 0xB749874E)]
+         and links(ice.get(0xB749874E)) == [(0x59, 0x56, 0x85D36BCD), (0x59, 0x56, 0x697CC93C),
+                                            (0x59, 0x55, 0xE13AD617)]),
+        ("Arcade return sets Play before teleporting to HB01",
+         links(pause.get(0x73894D46)) == [(0x43, 0x3C, 0x223D9D7D), (0x43, 0x9F, 0x3104D9B3),
+                                         (0x43, 0x10, 0xA7B146A2)]
+         and port[12:24] == bytes.fromhex("68002315 0000a543") + b"hb01"),
+        ("HB02 kiosk starts hidden and follows the UI",
+         kiosk[8:9] == b"\0" and kiosk[92:96] == bytes(4)
+         and links(house.get(0x9C06D261))[-2:] == [(3, 3, 0xF90CAC2D), (4, 4, 0xF90CAC2D)]),
+        ("HB12 cars disable ROAD_OOB_TRIG on mount and enable it on dismount",
+         len(cars) == 6 and all(links(b)[-2:] == [(0x20, 2, 0x6589B98C), (0x21, 1, 0x6589B98C)] for b in cars)),
+        ("HB12 billboard slide time",
+         len(ads) == 24 and all(b[0x9C:0xA0] == bytes.fromhex("6250c041") for b in ads.values())),
+        ("HB12 AD_03 position", ads.get(0x7E30E0D7, b"")[32:44] == bytes.fromhex("d8cc3f44 cb443ec1 265ada41")),
+    ]
+    for label, ok in checks:
+        print(f"  [{'ok' if ok else 'FAIL'}] DELUXE 1.2.3: {label}")
+    return sum(not ok for _, ok in checks)
+
+
 def selftest():
     """PLAN Phase 0: reproduces facts F10/F11 of this session. Failure = parser broke."""
     checks = [
@@ -7303,6 +7347,7 @@ def selftest():
           f"or join it ({len(xplan)} files); one missing refuses")
     bad += 0 if ok else 1
     bad += selftest_tool_failures()
+    bad += selftest_deluxe_123()
     # F69, F70: the package's xbe is retail's with XAPI's media check made a jmp (or it leaves
     # for the dashboard on any disc nothing authenticates) and zUIFont's SetText/Visible
     # reading its text id as the param's bits, as the GameCube does (or every SetText blanks).
@@ -7490,6 +7535,11 @@ def selftest():
         src = fh.read()
     with open(os.path.join(OUTDIR, rel), "rb") as fh:
         out = fh.read()
+    # F90: catch a stale input or output even when both still agree with each other.
+    version = texts_of(out, "<").get("VERSION_TEXT")
+    ok = version == texts_of(src, ">").get("VERSION_TEXT") == b"V1.2.3"
+    print(f"  [{'ok' if ok else 'FAIL'}] Xbox menu VERSION_TEXT: {version!r} (expected V1.2.3)")
+    bad += 0 if ok else 1
     with open(os.path.join(MOD_ROOT, "font.HIP"), "rb") as fh:
         font = fh.read()
     defs = {e["name"]: text_body(payload(font, e["off"], e["size"]), ">")

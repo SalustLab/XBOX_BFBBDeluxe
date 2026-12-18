@@ -1,13 +1,17 @@
 # Development notes — XBOX_BFBBDeluxe
 
-Pipeline and durable state for porting the **Battle for Bikini Bottom DELUXE 1.2.2**
+Pipeline and durable state for porting the **Battle for Bikini Bottom DELUXE 1.2.3**
 mod from its only existing platform (GameCube) to the **original Xbox**.
 
-The mod exists for GameCube alone. There is no Xbox build and no prior port. This
-is not a build system — it is a conversion pipeline with state: 244 HIPA archives,
-~72 thousand assets, and a residue that spans multiple sessions.
+The conversion pipeline tracks 246 valid GameCube archives and 72,109 distinct type/name
+pairs. See [the current handoff](NEXT_PHASE.md) for validation results and remaining gameplay checks.
 
 ## Status
+
+**DELUXE 1.2.3** changes six archives. The Xbox executable keeps the existing hooks because
+the GameCube IPS and GivePowerUp links are unchanged. `python hport.py --selftest` reads back
+the menu version and the fields behind Gravity's six fixes from the converted archives
+([F90](FORMAT.md#f90--deluxe-123-changes-on-xbox)). The phase notes below preserve earlier measurements.
 
 **Phase 0 complete.** Parser validated, state ledger built, residue reconciled
 against an independent reading of the Industrial Park sources.
@@ -294,7 +298,7 @@ dashboard: the mod's own cover, and `cover_xbox.png` / `poster.jpg`, the same co
 | file | layer | what it is |
 |---|---|---|
 | `FORMAT.md` | L0 | Byte-level truth about the `HIP`/`HOP` format. Every fact carries how it was measured. |
-| `ledger.jsonl` | L1/L2 | The only durable state store — 373 records, one JSON object per line. Nothing else holds state. |
+| `ledger.jsonl` | L1/L2 | The only durable state store — 375 records, one JSON object per line. Nothing else holds state. |
 | `PLAN.md` | spec | The executable plan: context, measured facts, phases 0–5, risks. |
 | `hport.py` | driver | The tool. `scan`, `report`, `residual`, `--selftest` (Phase 0), `convert` (Phase 1), `verify`, `rwtx` (Phase 3.1), `sound` (Phase 3.2), `geom` (Phase 3 items 1 and 3), `csn` (item 2), `package` (Phase 5) and `xmv` (item 4b: read-only, or `--emit` / `--oracle`, which run FFmpeg as a program) — each with `--emit` to write and `--oracle` to check, `sound`, `geom` and `csn` read-only measurements without them — and the read-only Phase 3 verbs `compare`, `classify` and `jsp`. |
 
@@ -313,7 +317,7 @@ python hport.py residual      # list the non-convertible assets, one per line
 
 # Phase 1 — convert, GameCube to Xbox. One child process per archive, resumable.
 python hport.py convert --archive ex/ex21.HIP   # one archive
-python hport.py convert --all --residue-only    # classify all 244, write no output
+python hport.py convert --all --residue-only    # classify all 246, write no output
 python hport.py convert --all --timeout 900     # the full sweep (Phase 2)
 python hport.py verify                          # re-parse every output in out/
 python hport.py compare                         # mod payload vs retail twin (Phase 3)
@@ -329,6 +333,8 @@ python hport.py xmv --emit tmp/xmv --oracle     # the mod's Bink video as XMV (n
 python hport.py convert --all --rwtx tmp/rwtx --sound tmp/sound --geom tmp/geom --csn tmp/csn --text tmp/text   # sweep all five into out/
 python hport.py verify                          # package refuses unless this passes
 python hport.py package --xmv tmp/xmv           # the merged tree in package/, with manifest.json (Phase 5)
+python patcher/salustlab_patcher.py build       # release/patch/ from this package and the emitters
+bash release.sh                                # defaults to DELUXE_VERSION in hport.py
 
 python gate_phase1.py         # the Phase 1 gate (--fast skips the full-tree sweep)
 bash build.sh                 # build IndustrialPark and the driver
@@ -373,27 +379,22 @@ library.
 
 ## What is not in this repository
 
-The inputs — deliberately. Both are large, opaque binaries and both are
-**read-only**; the pipeline never writes to them.
+The pipeline treats all three inputs as **read-only**.
 
-- the retail Xbox tree (1.73 GiB; its folder also holds the mod, ~3.2 GB together)
-- the DELUXE mod's `files/` overlay
+- the retail Xbox tree (1.73 GiB) and the original GameCube ISO
+- the DELUXE overlay at `release/Battle for Bikini Bottom DELUXE [1.2.3]/files`
 
-The converted output (`out/`, 2.355 GiB after the collision sweep) is likewise ignored.
+The converted output (`out/`, 2.207 GiB for 1.2.3) is likewise ignored.
 
 They are inputs, not work product, and they are not ours to redistribute. Back
 them up separately — git is not a substitute for a backup here.
 
 ## Known limitations
 
-- **Absolute paths are hardcoded** at the top of `hport.py` (`GAME_ROOT`,
-  `MOD_ROOT`, `GC_ISO`; `WORKDIR` is the repo). A clone on another machine will not run until
-  those constants are edited.
-- Consequently `--selftest` only passes where the retail tree actually sits at the
-  hardcoded `GAME_ROOT`: all five of its fixtures are read from there, not from
-  the repo. On this machine it therefore passes from a fresh clone; on a machine
-  without that tree it raises `FileNotFoundError` before testing anything. That is
-  expected — fixtures are inputs, and inputs are deliberately not versioned.
+- Set `GAME_ROOT` and `GC_ISO` at the top of `hport.py` to your local originals. The maintainer
+  tools read `MOD_ROOT` from the versioned folder under `release/`. Keep that folder when rebuilding
+  the patcher. The player supplies all three paths at runtime.
+- `--selftest` needs these inputs and a converted `out/` tree for the Xbox checks.
 
 ## Open risks
 
@@ -459,7 +460,7 @@ documentation.
 
 ## DELUXE 1.2.2 update (2026-12-09)
 
-The active input is `Battle for Bikini Bottom DELUXE [1.2.2]/files` beside the older inputs under `GAME_ROOT`.
+The 1.2.2 run used `Battle for Bikini Bottom DELUXE [1.2.2]/files` beside the older inputs under `GAME_ROOT`.
 The ZIP in `release/` is the source; its SHA256 and byte-level findings are F88-F89 in `FORMAT.md`.
 Against 1.1.3: 90 changed files, 2 added, none removed; 246 valid archives, 72,107 distinct assets.
 The IPS is identical. No new GivePowerUp index needs an Xbox hook. Parser residue is 2,175 distinct

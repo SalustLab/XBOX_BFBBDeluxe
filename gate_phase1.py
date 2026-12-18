@@ -495,9 +495,8 @@ def main():
         distinct, occurrences, _runtime, unlisted = check_residue(
             recs, all_rels, base, per_archive, sweep_log, label="all")
         check(f"[all] parser distinct == {len(hard)} (FORMAT.md F13)", distinct == hard)
-        # 3850 on DELUXE 1.2.2: +31 vs 1.1.3, independently counted by type:name per archive
-        # against retail (F88; tmp/update-122-residue.json).
-        check(f"[all] parser occurrences == 3850 (FORMAT.md F88)", occurrences == 3850,
+        # 1.2.3 adds a PORT and a DPAT. Both convert, so the 1.2.2 count holds (F88, F90).
+        check("[all] parser occurrences == 3850 (FORMAT.md F90)", occurrences == 3850,
               f"got {occurrences}")
         # Derived, not observed: the one BSP, constructed as AssetJSP and so on IP's
         # unconvertible class list, with no retail twin (it needs no conversion: a generic

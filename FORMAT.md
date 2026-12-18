@@ -734,6 +734,27 @@ at native resolution never shows it.
 | F87 | **F78's drop left the bank in place: the console runs out of slots and of RAM.** The sound-bank list (`0x370548`, count `0x381c30`) is a stack of **14** slots (`0x370580` starts the next table), popped one bank per archive at an exit (`0x173240`); F78 nulled a dead bank's slot, so every dbc1/dbc2/dbc4 quit grew the count by one (5 → 8 over a session) and its samples stayed allocated (~2 MB after dbc3/dbc5: the menu's free RAM 26.6 → 22.0 MB; BBC1's load then reached 0.2 MB free and the console crashed; xemu survives both). `XBE_BANKDROP` (header `0xE80`) removes the slot, slides the banks above it down, drops the count, and frees the bank as the game's unload does (`0x201aa5` + `0x1ff677` per sample, `[0x3ad2b8]` on `bank[8]` and the bank): the menu stays at 26.9 MB, BBC1 loads with 4.8 MB free | the console, `MmQueryStatistics` AvailablePages and the count logged per scene by `tmp/tools/crumbs.py` (runs 2, 4, 5); `--selftest` (`xbe sound banks`) |
 | F88 | **DELUXE 1.2.2 keeps 1.1.3's main.dol IPS.** The ZIP has 266 input files: 90 changed, two added (`db/dbo5.HIP`, `.HOP`), none removed; 246 nonempty archives. GivePowerUp indices are 0, 1, 3454, 43487, 43488 (all mirrored); the old 972356, 3451 and 4415 links are gone. The F82 backdrop payloads and F83 moon PLATs are unchanged. F85 still identifies five covered world atomics with the new db05 model. Parser residue is 3,850 occurrences (+31 over 1.1.3), 2,175 distinct pairs. | ZIP SHA256 `a9ce2ffe4cff17b9a620a512280b1470d62a9e8ef092c7f7601f7dbe887dc6eb`; compare ZIP entries against 1.1.3 by SHA1, then `parse_ahdr` by assetID; `give_powerup_indices(..., ">")` over both trees; evidence `tmp/update-122-assets.json`, `tmp/update-122-provenance.json`; `python hport.py geom --emit tmp/geom`, `tmp/run-122-geom-emit.log` |
 | F89 | **DBO5's 23 silent BOULs end after MinSoundVel (144 bytes), omitting MaxSoundVel/InnerRadius/OuterRadius.** IP unconditionally read the tail, threw, and the driver passed their GameCube entity headers through. Preserve tail presence through the same-endian build test and the Xbox write, bounded by the link start. The regression checks BLDR_PICKLE01's literal id, model id and gravity in Xbox byte order with exactly 144 bytes. | `python -c "import gate_phase1 as g; g.check_short_boulders()"`: FAIL before, OK after `industrialpark-short-boulders.patch`; source `db/dbo5.HIP`, assetID `0x1FB4F356`, model `0xA3CEAB66`, gravity 0.5; `tmp/run-122-dbo5-long.log` records the pre-fix load stall (180 s); `tmp/run-122-runtime-final.log` and `tmp/warp-122-final/DBO5.png` show the post-fix scene loaded/rendered |
+| F90 | **DELUXE 1.2.3 changes six HIPs and keeps the 1.2.2 main.dol IPS.** Of 266 files under `files/`, none were added or removed. `boot.HIP` adds `ARC_RESET_PORT` and `sm/sm05.HIP` adds `ICE_SPAT_DPAT`. Both convert directly. The 246 valid archives have 72,109 distinct type/name pairs and the same 2,175 residue pairs across 3,850 occurrences. GivePowerUp indices and counts are unchanged. | SHA256 of the decoded IPS `692d129560839c786984bd090d175e2776f4565df4271e11455b102313e28552`. Compare SHA256 per file, then `parse_ahdr` by assetID and `give_powerup_indices(data, entries, ">")` on each tree. Count unique non-convertible type/name pairs absent from retail per archive. Local evidence in `tmp/update-123.json`. Xbox checks in `python hport.py --selftest`. |
+
+### F90 — DELUXE 1.2.3 changes on Xbox
+
+These are the fields read back by `selftest_deluxe_123`. Event names come from Industrial Park's
+`Links/Enums/EventBFBB.cs`, and the slide time comes from `Motion_Mechanism` in `Motion.cs`.
+
+| Scene | Observed change from 1.2.2 |
+|---|---|
+| SM05 | `SPATULA_02` enables `ICE_SPAT_DPAT` (0xB749874E). Its three RoomPrepare links turn collision and visibility off for the frozen spatula and main ice platform and on for the pickup. |
+| MNU4 and boot | `PAUSE OPTION ARC RESET UIF` evaluates the lives condition, sends SetGameState_Play to `PAUSE STATE DISP`, then teleports via `ARC_RESET_PORT` (0xA7B146A2) to HB01 marker 0x15230068. |
+| HB02 | `KIOSK SELECT UIF` starts hidden. `EXTRA_UIF_01` forwards Visible and Invisible to it. |
+| HB12 | `ROBO_CAR_06` through `10` and `EXIT_CAR_PLAT` disable `ROAD_OOB_TRIG` on Mount and enable it on Dismount. The 24 `AD_` platforms change SlideTime at +0x9C from 0x41C0147B to 0x41C05062. `AD_03` also changes X and Z at +0x20 and +0x28. |
+| MNU3 | `VERSION_TEXT` reads `V1.2.3` in both the source and Xbox output. |
+
+Industrial Park writes the current Unix time to the four-byte `PMOD` field on save
+(`ArchiveEditorFunctions.cs:353`, `Section_PMOD.cs`). For comparison only, restore those four bytes
+from the prior build in memory and compare SHA1 against its recipe. Of 246 converted archives,
+240 then match 1.2.2 exactly. The other six contain the same two additions and 35 modified asset IDs
+as the source delta. See `tmp/run-123-release-checks.log` and `tmp/run-123-asset-check.log`.
+The patcher checks the full files including `PMOD`.
 
 ## 6. `.HIP` and `.HOP` are INDEPENDENT archives
 
@@ -786,7 +807,7 @@ an empty asset, not an external pointer. This reads every archive (~3.2 GB), so 
 is deliberately **not** part of `--selftest`.
 
 **Numbering.** `F`-numbers belong to this file and form a single contiguous series,
-**F1–F89**, plus **F32b**, a sub-fact of F32 — every number means exactly one thing. `PLAN.md`'s conversion and tooling
+**F1–F90**, plus **F32b**, a sub-fact of F32 — every number means exactly one thing. `PLAN.md`'s conversion and tooling
 facts use a separate **`P`** series (P1–P7), so the two documents can be cited side by
 side without ambiguity. `hport.py:29` used to read `"SNDS added in F12"`, a fact
 number that never existed; the SNDS fact is part of **F9** and the citation has been

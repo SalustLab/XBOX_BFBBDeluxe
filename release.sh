@@ -14,7 +14,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 ROOT="$(pwd -W 2>/dev/null || pwd)"   # pyinstaller needs a native path on Windows
 
-VER="${1:-1.0}"
+VER="${1:-$(python -c 'import hport; print(hport.DELUXE_VERSION)')}"
 VENDOR="${BFBB_VENDOR:-../BFBB-DELUXE-vendor}"   # the repo's sibling
 FFMPEG="${BFBB_FFMPEG:-/c/ProgramData/chocolatey/lib/ffmpeg/tools/ffmpeg}"
 NAME="SalustLab-BFBB-DELUXE-Xbox-Patcher"
