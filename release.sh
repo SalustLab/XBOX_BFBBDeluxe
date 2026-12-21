@@ -69,19 +69,10 @@ python -m PyInstaller --onefile --console --noupx --name "$NAME" \
     "$ROOT/patcher/salustlab_patcher.py"
 
 # Keep the ZIP usable offline and when the source repository is private.
-cp FORMAT.md cover_art/cover_xbox.png "$OUT/"
+mkdir -p "$OUT/cover_art"
+cp README.md CHANGELOG.md FORMAT.md "$OUT/"
+cp cover_art/cover_xbox.png "$OUT/cover_art/"
 sed -E 's/\[([^]]+)\]\(NEXT_PHASE\.md[^)]*\)/\1 in the source tree/g' DEVELOPMENT.md > "$OUT/DEVELOPMENT.md"
-sed -E '
-    s/\r$//
-    /<img src="cover_art\/cover_xbox.png"/c\  Xbox dashboard cover included as <code>cover_xbox.png</code>
-    /^## Source and cover art/a\
-\
-Open the three files beside this README. The addresses below require repository access.
-    s/^- \[([^]]+)\]\((https:[^)]+)\)(.*)$/- `\1`\3  \n  `\2`/
-' README.md > "$OUT/README.md"
-for expected in '<h1' 'DEVELOPMENT.md' 'FORMAT.md' 'cover_xbox.png'; do
-    grep -Fq "$expected" "$OUT/README.md" || { echo "release: README missing $expected" >&2; exit 2; }
-done
 cp LICENSE "$OUT/licenses/SalustLab-patcher-GPL-3.0.txt"
 cp "$VENDOR/xdvdfs/LICENSE" "$OUT/licenses/xdvdfs-MIT.txt"
 cp "$FFMPEG/LICENSE" "$OUT/licenses/FFmpeg.txt"
