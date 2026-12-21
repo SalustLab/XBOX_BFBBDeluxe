@@ -29,6 +29,9 @@ namespace BfbbConvert
         /// its GameCube bytes.</summary>
         public readonly List<string> Generic = new List<string>();
 
+        /// <summary>Same passthroughs by TYPE:assetID. Names can repeat (F15).</summary>
+        public readonly List<string> Fallbacks = new List<string>();
+
         /// <summary>Assets whose deserializer threw, with the exception message.</summary>
         public readonly List<string> ParseErrors = new List<string>();
 
@@ -68,9 +71,8 @@ namespace BfbbConvert
         private bool FlagAllows(uint id, AssetType type) =>
             OverrideFlag.TryGetValue(id, out string flag) && Array.IndexOf(FlagTypes[flag], type) >= 0;
 
-        /// <summary>assetIDs whose payload was replaced. IsUnconvertable matches
-        /// AssetGeneric, so without this a substituted texture would GAIN a residue
-        /// entry instead of losing one.</summary>
+        /// <summary>Replaced assetIDs. CollectLeftover removes source edits
+        /// rejected by IP's build test after TryCreateAsset returned.</summary>
         public readonly HashSet<uint> Substituted = new HashSet<uint>();
 
         /// <summary>Build every asset the way BuildHipFile does, so a write failure is
@@ -157,17 +159,22 @@ namespace BfbbConvert
         {
             foreach (Asset asset in assetDictionary.Values)
             {
-                if (!IsUnconvertable(asset))
+                if (asset is TranscodedAsset || !IsUnconvertable(asset))
                     continue;
-                if (Substituted.Contains(asset.assetID))
-                    continue;    // transcoded, so it is not residue any more
                 string pair = Code(asset.assetType) + ":" + asset.assetName;
                 Leftover.Add(pair);
                 if (asset is AssetGeneric || asset is AssetGenericBase)
+                {
                     Generic.Add(pair);
+                    string key = Code(asset.assetType) + ":" + asset.assetID.ToString("X8");
+                    Fallbacks.Add(key);
+                    if (Substituted.Remove(asset.assetID))
+                        BuildErrors.Add(key + ": source edit fell back to AssetGeneric");
+                }
             }
             Leftover.Sort(StringComparer.Ordinal);
             Generic.Sort(StringComparer.Ordinal);
+            Fallbacks.Sort(StringComparer.Ordinal);
         }
 
         /// <summary>An AssetGeneric whose bytes are deliberate, so IP's load-time build

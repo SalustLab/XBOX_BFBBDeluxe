@@ -10,40 +10,60 @@
 #
 #   BFBB_VENDOR   vendor root (default below): xdelta3/, xdvdfs/
 #   BFBB_FFMPEG   FFmpeg 7.1.1 essentials (gyan.dev) dir holding bin/ and LICENSE
+#   BFBB_EMITS    same directory as patcher build --emits (default tmp)
 set -euo pipefail
 cd "$(dirname "$0")"
 ROOT="$(pwd -W 2>/dev/null || pwd)"   # pyinstaller needs a native path on Windows
 
-VER="${1:-$(python -c 'import hport; print(hport.DELUXE_VERSION)')}"
+VER="$(python -c 'import hport; print(hport.DELUXE_VERSION)' | tr -d '\r')"
+if [[ $# -gt 1 || "${1-$VER}" != "$VER" ]]; then
+    echo "release: expected DELUXE $VER" >&2
+    exit 2
+fi
 VENDOR="${BFBB_VENDOR:-../BFBB-DELUXE-vendor}"   # the repo's sibling
 FFMPEG="${BFBB_FFMPEG:-/c/ProgramData/chocolatey/lib/ffmpeg/tools/ffmpeg}"
 NAME="SalustLab-BFBB-DELUXE-Xbox-Patcher"
-OUT="release/SalustLab-BFBB-DELUXE-Xbox-$VER"
-
-pin() {  # pin <file> <sha1> <dest>
-    [ "$(sha1sum "$1" | cut -d' ' -f1)" = "$2" ] || { echo "release: $1 is not the pinned build ($2)" >&2; exit 2; }
-    cp "$1" "$3"
-}
+BASE="SalustLab-BFBB-DELUXE-Xbox-$VER"
 
 [ -f release/patch/recipe.json ] || { echo "release: run 'python patcher/salustlab_patcher.py build' first" >&2; exit 2; }
 
-mkdir -p patcher/bin
-pin "$VENDOR/xdelta3/xdelta3-3.1.0-x86_64.exe" 4875078a567a31a0686e4b128283a8e3847f996a patcher/bin/xdelta3.exe
-pin "$VENDOR/xdvdfs/xdvdfs.exe"                f8e36ded0c3ec4a032ccdb511f6c749f42fe5613 patcher/bin/xdvdfs.exe
-pin "$FFMPEG/bin/ffmpeg.exe"                   1c0a2361c01cb26f31781fcdecf2fd902c9c65db patcher/bin/ffmpeg.exe
-pin "$FFMPEG/bin/ffprobe.exe"                  e5fd19bd510cf62a04fdb8886029bb8460531d38 patcher/bin/ffprobe.exe
+STAGE="$(mktemp -d release/.build-XXXXXXXX)"
+trap 'rm -rf -- "$STAGE"' EXIT
+OUT="$STAGE/$BASE"
+mkdir -p "$STAGE/bin" "$OUT/licenses"
+cp "$VENDOR/xdelta3/xdelta3-3.1.0-x86_64.exe" "$STAGE/bin/xdelta3.exe"
+cp "$VENDOR/xdvdfs/xdvdfs.exe" "$FFMPEG/bin/ffmpeg.exe" "$FFMPEG/bin/ffprobe.exe" "$STAGE/bin/"
+
+# Only the files named by the recipe can enter the distribution.
+python - "$STAGE" "$OUT" "${BFBB_EMITS:-tmp}" <<'PY'
+import shutil, sys
+from pathlib import Path
+from patcher import salustlab_patcher as p
+stage, out, emits = map(Path, sys.argv[1:])
+try:
+    for tool in p.hport.TOOL_SHA1:
+        p.hport.pinned_tool(tool, stage / "bin" / (tool + ".exe"))
+    patch = Path(p.PATCH_DEFAULT)
+    recipe = p.check_release(patch, p.read_package(), emits)
+    (out / "patch" / "deltas").mkdir(parents=True)
+    shutil.copyfile(patch / "recipe.json", out / "patch" / "recipe.json")
+    for name in recipe["deltas"]:
+        shutil.copyfile(patch / "deltas" / name, out / "patch" / "deltas" / name)
+    if p.read_recipe(out / "patch") != recipe:
+        raise p.InputError("patch changed while staging")
+except (p.InputError, OSError, KeyError, TypeError, ValueError) as ex:
+    print(f"release: {ex}", file=sys.stderr)
+    sys.exit(2)
+print(f"release: {recipe['title']}, {len(recipe['files'])} files, {len(recipe['deltas'])} deltas verified")
+PY
 
 python patcher/salustlab_patcher.py --selftest
 
-pyinstaller --noconfirm --clean --onefile --console --name "$NAME" \
-    --paths "$ROOT" --add-binary "$ROOT/patcher/bin/*.exe;bin" \
-    --distpath release/dist --workpath release/build --specpath release/build \
+python -m PyInstaller --onefile --console --noupx --name "$NAME" \
+    --paths "$ROOT" --add-binary "$ROOT/$STAGE/bin/*.exe;bin" \
+    --distpath "$OUT" --workpath "$STAGE/build" --specpath "$STAGE/build" \
     "$ROOT/patcher/salustlab_patcher.py"
 
-rm -rf "$OUT" "$OUT.zip"
-mkdir -p "$OUT/licenses"
-cp "release/dist/$NAME.exe" "$OUT/"
-cp -r release/patch "$OUT/patch"
 cp README.md "$OUT/README.md"
 cp LICENSE "$OUT/licenses/SalustLab-patcher-GPL-3.0.txt"
 cp "$VENDOR/xdvdfs/LICENSE" "$OUT/licenses/xdvdfs-MIT.txt"
@@ -52,5 +72,22 @@ cat > "$OUT/licenses/xdelta3.txt" <<'EOF'
 xdelta3 3.1.0 - Copyright (C) Joshua P. MacDonald. Licensed under the Apache License 2.0.
 https://github.com/jmacd/xdelta  -  https://www.apache.org/licenses/LICENSE-2.0
 EOF
-(cd release && python -m zipfile -c "$(basename "$OUT").zip" "$(basename "$OUT")")
-ls -la "$OUT.zip"
+python - "$OUT" "$NAME.exe" <<'PY'
+import subprocess, sys, zipfile
+from pathlib import Path
+from patcher import salustlab_patcher as p
+out = Path(sys.argv[1])
+subprocess.run([out / sys.argv[2], "--selftest"], check=True,
+               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+archive = str(out) + ".zip"
+members = {f.relative_to(out.parent).as_posix(): f for f in sorted(out.rglob("*")) if f.is_file()}
+with zipfile.ZipFile(archive, "x", zipfile.ZIP_DEFLATED) as z:
+    for name, path in members.items():
+        z.write(path, name)
+with zipfile.ZipFile(archive) as z:
+    if z.namelist() != list(members) or any(z.read(name) != path.read_bytes() for name, path in members.items()):
+        sys.exit("release: ZIP verification failed")
+print(f"release: {len(members)} ZIP entries verified")
+p.promote(str(out), str(Path("release") / out.name), archive)
+PY
+ls -la "release/$BASE.zip"

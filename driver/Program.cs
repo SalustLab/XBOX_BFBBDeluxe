@@ -136,6 +136,7 @@ namespace BfbbConvert
                 fields.Add("\"leftover_occurrences\":" + archive.Leftover.Count);
                 fields.Add("\"leftover\":" + JsonArray(archive.Leftover));
                 fields.Add("\"generic\":" + JsonArray(archive.Generic));
+                fields.Add("\"fallbacks\":" + JsonArray(archive.Fallbacks));
                 fields.Add("\"parse_errors\":" + JsonArray(archive.ParseErrors));
                 fields.Add("\"build_errors\":" + JsonArray(archive.BuildErrors));
                 if (archive.FirstTrace != null)
@@ -146,6 +147,8 @@ namespace BfbbConvert
                 if (IndustrialPark.MessageBox.LastMessage != null)
                     fields.Add("\"load_message\":\"" + Json(IndustrialPark.MessageBox.LastMessage) + "\"");
 
+                if (archive.BuildErrors.Count > 0)
+                    throw new InvalidDataException(archive.BuildErrors[0]);
                 if (dryRun)
                 {
                     fields.Add("\"out_bytes\":null");

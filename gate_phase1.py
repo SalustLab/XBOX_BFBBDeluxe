@@ -432,17 +432,25 @@ def check_scan_idempotent():
 def check_short_boulders():
     """DBO5's no-sound BOULs end after MinSoundVel (F89), not after OuterRadius."""
     rel = "db/dbo5.HIP"
+    label = "DBO5: 23 short BOULs in Xbox byte order, no invented sound tail"
     entry = hport.convert_archive(rel, 1800, False, outdir=GATE_OUT)
-    with open(os.path.join(GATE_OUT, rel), "rb") as fh:
-        data = fh.read()
-    e = next(e for e in hport.parse_ahdr(data) if e["id"] == 0x1FB4F356)
-    b = data[e["off"]:e["off"] + e["size"]]
-    check("DBO5 short BOUL converts without inventing a sound tail",
-          entry.get("status") == "ok" and len(b) == 144
-          and b[:4] == bytes.fromhex("56f3b41f")
-          and b[0x4C:0x50] == bytes.fromhex("66abcea3")
-          and b[0x54:0x58] == bytes.fromhex("0000003f")
-          and not any(x.startswith("BOUL:") for x in entry.get("generic", [])))
+    if entry.get("status") != "ok":
+        return check(label, False, entry.get("error") or "conversion failed")
+    src = hport._entries_of(hport.MOD_ROOT, rel, ("BOUL",))[1]
+    out = hport._entries_of(GATE_OUT, rel, ("BOUL",))[1]
+    by_id = {e["id"]: b for e, b in out}
+    if len(src) != 23 or len(out) != 23 or len(by_id) != 23 or {e["id"] for e, _ in src} != by_id.keys():
+        return check(label, False, f"expected 23 matching BOUL IDs, got {len(src)} source, {len(out)} output")
+    # xBase id, two bytes, flags u16, entity flag bytes and padding, then 32-bit fields.
+    wrong = [e["name"] for e, s in src if not s or len(s) != 144 or
+             by_id[e["id"]] != s[:4][::-1] + s[4:6] + s[6:8][::-1] + s[8:16] + hport.swap32(s[16:])]
+    b = by_id.get(0x1FB4F356)  # BLDR_PICKLE01
+    return check(label, not wrong and b and len(b) == 144
+                 and b[:4] == bytes.fromhex("56f3b41f")
+                 and b[0x4C:0x50] == bytes.fromhex("66abcea3")
+                 and b[0x54:0x58] == bytes.fromhex("0000003f")
+                 and not any(x.startswith("BOUL:") for x in entry.get("generic", [])),
+                 f"wrong size or byte order: {wrong}" if wrong else "")
 
 
 def main():

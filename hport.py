@@ -280,16 +280,20 @@ def rw_child(buf, typ, parent):
 # ------------------------------------------------------------------- ledger
 
 
+def walk_files(root, skip=()):
+    excluded = {d.lower() for d in skip}
+    for dp, dn, fs in os.walk(root):
+        if dp == root:
+            dn[:] = [d for d in dn if d.lower() not in excluded]
+        for f in fs:
+            p = os.path.join(dp, f)
+            yield os.path.relpath(p, root).replace(os.sep, "/"), p
+
+
 def walk_archives(root, skip=()):
     """Rel paths (using /) of the .HIP/.HOP files under root."""
-    for dp, _, fs in os.walk(root):
-        for f in fs:
-            if not f.lower().endswith(ARCHIVE_EXT):
-                continue
-            p = os.path.join(dp, f)
-            rel = os.path.relpath(p, root).replace(os.sep, "/")
-            if any(rel == s or rel.startswith(s + "/") for s in skip):
-                continue
+    for rel, p in walk_files(root, skip):
+        if rel.lower().endswith(ARCHIVE_EXT):
             yield p, rel
 
 
@@ -664,8 +668,7 @@ def convert_archive(rel, timeout, residue_only, rwtx_dir=None, outdir=OUTDIR, so
         rec.update(payload)
         if not rec.get("status"):
             rec["status"] = "ok" if p.returncode == 0 else "failed"
-        # The driver reports an asset that cannot serialize with status "ok"; a real
-        # Save() would then fail, so a dry run must fail too or the gate passes blind.
+        # Guard against older drivers reporting build errors with status "ok".
         if rec.get("build_errors") and rec["status"] != "failed":
             rec.update(status="failed", error=f"build_errors: {rec['build_errors'][:3]}")
     if residue_only and rec.get("status") == "ok":
@@ -6132,12 +6135,43 @@ def xmv_kbps(x):
     return sum(len(f) for p in x["packets"] for _, f in p["frames"]) * 8 / ms if ms else None
 
 
-def xmv_tool(name):
-    """FFmpeg's `name` binary, or FileNotFoundError - the verb turns it into exit 2."""
-    path = shutil.which(name)
+# Compare the actual executable, never a launcher (e.g. a Chocolatey shim).
+# release.sh, the patcher and the maintainer's XMV generation share these pins.
+TOOL_SHA1 = {
+    "ffmpeg": "1c0a2361c01cb26f31781fcdecf2fd902c9c65db",
+    "ffprobe": "e5fd19bd510cf62a04fdb8886029bb8460531d38",
+    "xdelta3": "4875078a567a31a0686e4b128283a8e3847f996a",
+    "xdvdfs": "f8e36ded0c3ec4a032ccdb511f6c749f42fe5613",
+}
+
+
+def pinned_tool(name, path):
     if not path:
-        raise FileNotFoundError(f"{name} not on PATH - the XMV writer runs FFmpeg as a program")
+        raise FileNotFoundError(f"{name} not found")
+    h = hashlib.sha1()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    if h.hexdigest() != TOOL_SHA1[name]:
+        raise ValueError(f"{path} is not the pinned {name} build (expected SHA1 {TOOL_SHA1[name]})")
     return path
+
+
+def xmv_tool(name):
+    """Use the bundled tools in a release. From source prefer a native binary over PATH shims."""
+    exe = name + (".exe" if os.name == "nt" else "")
+    if getattr(sys, "frozen", False):
+        path = os.path.join(sys._MEIPASS, "bin", exe)
+    elif os.environ.get("BFBB_FFMPEG"):
+        path = os.path.join(os.environ["BFBB_FFMPEG"], "bin", exe)
+    else:
+        path = os.path.join(os.path.dirname(__file__), "patcher", "bin", exe)
+        if os.name == "nt" and not os.path.isfile(path):
+            path = os.path.join(os.environ.get("ProgramData", r"C:\ProgramData"),
+                                "chocolatey", "lib", "ffmpeg", "tools", "ffmpeg", "bin", exe)
+        if not os.path.isfile(path):
+            path = shutil.which(name)
+    return pinned_tool(name, path)
 
 
 def avi_video(buf):
@@ -6174,14 +6208,13 @@ def le_words(frame):
     return struct.pack(f"<{n}I", *struct.unpack(f">{n}I", frame))
 
 
-def movie_to_xmv(src):
+def movie_to_xmv(src, ffmpeg, ffprobe):
     """(the xmv_parse-shaped movie of `src`, facts) - FFmpeg's WMV2 at `src`'s own size and
     frame rate, its audio as stereo Xbox ADPCM at its own rate. A track that would carry
     no units (a 1-frame stub: F67's time rule gives it 0 ms) is left out, as retail's
     RWLogo carries none."""
     from fractions import Fraction
     import tempfile
-    ffmpeg, ffprobe = xmv_tool("ffmpeg"), xmv_tool("ffprobe")
     streams = json.loads(subprocess.run([ffprobe, "-v", "error", "-show_streams", "-of", "json", src],
                                         capture_output=True, check=True).stdout)["streams"]
     v = next(s for s in streams if s["codec_type"] == "video")
@@ -6235,23 +6268,27 @@ def xmv_transcode_verb(recs, args):
         return 2
     try:
         ffmpeg, ffprobe = xmv_tool("ffmpeg"), xmv_tool("ffprobe")
-    except FileNotFoundError as ex:
-        print(f"xmv: {ex}", file=sys.stderr)
+    except (OSError, ValueError) as ex:
+        print(f"xmv: {ex}. Set BFBB_FFMPEG to the FFmpeg 7.1.1 essentials directory containing bin/.",
+              file=sys.stderr)
         return 2
-    plan, excluded = package_plan()
-    bink = sorted(rel for rel, _ in excluded if rel.lower().endswith(".bik"))
+    # Only movies participate here. A player's other files are never packaged
+    # by this verb and must not go through the maintainer's overlay checks.
+    plan = {rel: path for rel, path in walk_files(GAME_ROOT, NOT_GAME)
+            if rel.lower().endswith(".xmv")}
+    src_of = {rel: path for rel, path in walk_files(MOD_ROOT) if rel.lower().endswith(".bik")}
+    bink = sorted(src_of)
     retail_kbps = 0
-    for rel, (source, path) in plan.items():
-        if source == "retail" and rel.lower().endswith(".xmv"):
+    if args.oracle:
+        for path in plan.values():
             with open(path, "rb") as fh:
                 retail_kbps = max(retail_kbps, xmv_kbps(xmv_parse(fh.read())) or 0)
-    src_of = {rel: os.path.join(MOD_ROOT, *rel.split("/")) for rel in bink}
     bad = 0
     for rel in bink:
         out = os.path.join(args.emit, *xmv_rel(rel, plan).split("/"))
         t0 = time.time()
         try:
-            x, facts = movie_to_xmv(src_of[rel])
+            x, facts = movie_to_xmv(src_of[rel], ffmpeg, ffprobe)
         except (ValueError, subprocess.CalledProcessError) as ex:
             print(f"{rel:18} REFUSED: {ex}")
             bad += 1
@@ -6316,6 +6353,43 @@ def xmv_transcode_verb(recs, args):
 # ------------------------------------------------------------------ selftest
 
 
+def selftest_driver_fallbacks(tmp):
+    """Exercise both paths through the actual IP build test on F83's edited PLAT."""
+    rows = plat_colour_rows()
+    if not rows:
+        print("  [FAIL] driver: no PLAT source edit to test")
+        return 1
+    rel, aid, edited = rows[0]
+    # exit_os04_text is deliberately a TranscodedAsset in both attempts.
+    with open(os.path.join(tmp, "index.tsv"), "w", encoding="utf-8") as fh:
+        fh.write(f"{rel}\t{aid}\tmoon.bin\n{rel}\t{0x43B8647B}\ttext.bin\n")
+    with open(os.path.join(tmp, "text.bin"), "wb") as fh:
+        fh.write(b"\x04\0\0\0abc\0")
+
+    def run(buf):
+        with open(os.path.join(tmp, "moon.bin"), "wb") as fh:
+            fh.write(buf)
+        return convert_archive(rel, 30, False, outdir=tmp, text_dir=tmp)
+
+    # One trailing byte is enough for IP to silently demote the source edit
+    # after parsing. The driver must reject the save, even without a parse error.
+    bad = run(edited + b"\0")
+    refused = not os.path.exists(os.path.join(tmp, rel))
+    good = run(edited)
+    ok = (refused and bad.get("status") == "failed" and bad.get("rwtx_overrides") == 1
+          and bad.get("fallbacks") == ["PLAT:584406D3"] and not bad.get("parse_errors")
+          and good.get("status") == "ok" and good.get("rwtx_overrides") == 2
+          and good.get("fallbacks") == [])
+    print(f"  [{'ok' if ok else 'FAIL'}] driver: PLAT source demotion rejected, "
+          f"valid edit and deliberate TEXT accepted ({bad.get('fallbacks')}, {good.get('fallbacks')})")
+    # A different ID under the same type is still a new fallback.
+    checks = [fallback_problem("boot.HIP", {"status": "ok", "fallbacks": rows})
+              for rows in (["RAW :F18ABAEF"], ["RAW :F18ABAEE"], [], None)]
+    matched = [bool(p) for p in checks] == [False, True, True, True]
+    print(f"  [{'ok' if matched else 'FAIL'}] verify: only the known fallback ID passes")
+    return int(not ok) + int(not matched)
+
+
 def selftest_tool_failures():
     """The pipeline's own failure paths, each on a scratch copy with the module globals it
     reads swapped for the run: a dry run whose driver cannot build an asset, an output
@@ -6334,6 +6408,7 @@ def selftest_tool_failures():
         return 0 if ok else 1
 
     with tempfile.TemporaryDirectory() as tmp:
+        bad += selftest_driver_fallbacks(tmp)
         # A dry run never calls Save(), so a build error is all that says the archive will not save.
         def fake_run(errors):
             line = json.dumps({"status": "ok", "assets": 1, "rwtx_overrides": 0,
@@ -6408,6 +6483,95 @@ def selftest_tool_failures():
                       f"package: an xbe that refuses its patch leaves the old package ({rc_bad}, {kept}); "
                       f"a finished one replaces it ({rc_ok}, {swapped_in})")
     return bad
+
+
+def historical_shapes(census, rel, data, ents):
+    """Record the Xbox data shapes behind F78-F81, F85 and F87. Keep IDs local to each archive."""
+    if any(e["type"] in SND_KINDS for e in ents):
+        census["audio"].append(rel)
+    for e in ents:
+        typ, off, size, aid = e["type"], e["off"], e["size"], e["id"]
+        if typ == "SNDI":
+            table = sndi_layout(data[off:off + size])
+            if table and not table[4]:
+                census["empty_sndi"].append(rel)
+        elif typ == "GRUP" and size >= 12:
+            n, flags = struct.unpack_from("<HH", data, off + 8)
+            if not n and flags & 1:
+                census["empty_random"].append((rel, f"{aid:08X}"))
+        elif typ == "RWTX":
+            census["textures"].append(aid)
+        elif typ == "DYNA" and size >= 0x64 and struct.unpack_from("<I", data, off + 8)[0] == 0x442E1337:
+            census["boxes"].append((rel, aid, struct.unpack_from("<I", data, off + 0x60)[0]))
+        elif typ in ("MODL", "JSP "):
+            b = data[off:off + size]
+            if len(b) < 12 or struct.unpack_from("<I", b)[0] != RW_CLUMP:
+                continue
+            geoms = geometry_list(b)
+            census["geometries"].append(len(geoms))
+            for i, g in enumerate(geoms):
+                st = g["struct"]
+                if st is None or st + 24 > len(b) or not struct.unpack_from("<I", b, st + 20)[0]:
+                    census["zero_vertices"].append((rel, f"{aid:08X}", i))
+
+    # F85: checking just the live matches passes vacuously if the overlay stops matching.
+    for r, model in JSP_OVERLAY:
+        if r != rel:
+            continue
+        fix = [b for path in (rel[:-4] + ".HIP", rel) for f, b in _entries_of(MOD_ROOT, path, ("MODL",))[1]
+               if f["name"] == model]
+        covered, hidden, total = set(), set(), 0
+        for e in ents:
+            if e["type"] != "JSP ":
+                continue
+            b = data[e["off"]:e["off"] + e["size"]]
+            secs = rw_sections(b)
+            if not secs or secs[0][1] != RW_CLUMP:
+                continue
+            if fix:
+                covered.update((e["id"], a) for a in overlaid_atomics(b, fix[0]))
+            for _, t, ln, off, _ in secs:
+                if t == RW_ATOMIC and ln >= 24:
+                    total += 1
+                    if not struct.unpack_from("<I", b, off + 32)[0] & RW_ATOMIC_RENDER:
+                        hidden.add((e["id"], off + 32))
+        census["overlay"].append((rel, model, len(covered), len(covered & hidden), len(hidden), total))
+
+
+def check_historical_shapes(census):
+    """Compare the full sweep with the converted archives in the 1.2.3 XISO."""
+    audio, textures = set(census["audio"]), set(census["textures"])
+    pairs = sorted(r[:-4] for r in audio if r.endswith(".HIP") and r[:-4] + ".HOP" in audio)
+    missing = sorted((r, f"{aid:08X}", f"{tex:08X}") for r, aid, tex in census["boxes"]
+                     if tex and tex not in textures)
+    checks = [
+        ("F78/F87 HIP+HOP audio", pairs, ["db/dbc2", "db/dbc3", "db/dbc4", "db/dbc5", "ex/ex03", "ex/ex05"]),
+        ("F78/F87 empty SNDI", sorted(census["empty_sndi"]),
+         ["db/dbc1.HOP", "ex/ex01.HOP", "ex/ex02.HOP", "ex/ex04.HOP", "font.HIP", "gy/gy07.HIP"]),
+        ("F81 empty random GRUP", sorted(census["empty_random"]),
+         [("ex/exts.HIP", "1262E302"), ("gl/gl03.HIP", "1262E302")]),
+        ("F79 ztextbox count, unresolved backdrops", (len(census["boxes"]), missing), (136, [])),
+        ("F80 geometry count, zero vertices", (sum(census["geometries"]), census["zero_vertices"]), (34610, [])),
+        ("F85 covered, covered hidden, all hidden, total atomics", census["overlay"],
+         [("db/db05.HOP", "pat_fix.dff", 5, 5, 5, 93)]),
+    ]
+    for label, got, want in checks:
+        print(f"  [{'ok' if got == want else 'FAIL'}] {label}: {got}" + (f" expected {want}" if got != want else ""))
+    return sum(got != want for _, got, want in checks)
+
+
+def selftest_powerup_links():
+    """F73: an unknown GivePowerUp must reach verify even with PLYR's trailing LightKit."""
+    ok = True
+    for en in ("<", ">"):
+        header = struct.pack(en + "IBBH", 0x11223344, 3, 1, 0) + bytes(76)
+        link = struct.pack(en + "HHIf20x", 1, 0x101, 0x55667788, 99999.0)
+        for typ, tail in (("PLYR", b"\xAA\xBB\xCC\xDD"), ("SIMP", b"")):
+            raw = header + link + tail
+            ent = {"off": 0, "size": len(raw), "id": 0x11223344, "type": typ}
+            ok &= give_powerup_indices(raw, [ent], en) == [99999]
+    print(f"  [{'ok' if ok else 'FAIL'}] GivePowerUp 99999 before PLYR LightKit and at SIMP end (Xbox/GC)")
+    return int(not ok)
 
 
 def selftest_deluxe_123():
@@ -7347,6 +7511,7 @@ def selftest():
           f"or join it ({len(xplan)} files); one missing refuses")
     bad += 0 if ok else 1
     bad += selftest_tool_failures()
+    bad += selftest_powerup_links()
     bad += selftest_deluxe_123()
     # F69, F70: the package's xbe is retail's with XAPI's media check made a jmp (or it leaves
     # for the dashboard on any disc nothing authenticates) and zUIFont's SetText/Visible
@@ -7443,8 +7608,7 @@ def selftest():
           and raw[at - 7:at + 11] == bytes.fromhex("5350e8db2b05008b1083c4088996cc000000")
           and raw[0x110E21 - 0x10000:0x110E27 - 0x10000] == bytes.fromhex("899ecc000000")
           and got[XBE_TEXTBOX_AT:XBE_TEXTBOX_AT + len(XBE_TEXTBOX_HOOK)] == XBE_TEXTBOX_HOOK)
-    print(f"  [{'ok' if ok else 'FAIL'}] xbe text box: a backdrop texture that is not there stays 0 "
-          f"(hbc1's two text boxes name one no archive defines; the GameCube reads address 0)")
+    print(f"  [{'ok' if ok else 'FAIL'}] xbe text box: a missing backdrop stays 0 (F79, fixed in the mod since 1.0.5)")
     bad += 0 if ok else 1
     # F81: zGroupEventCB's pick (random: rand % itemCount at 0x140057; in order: (last + 1) %
     # itemCount at 0x140071) enters the hooks, which skip the divide for a group of 0 items -
@@ -7505,18 +7669,14 @@ def selftest():
     print(f"  [{'ok' if ok else 'FAIL'}] PIPT paper cull: db07's 8 paper boxes gain a CullMode Back entry, "
           f"the rest IP's table")
     bad += 0 if ok else 1
-    # F85: db05's world atomics that pat_fix.dff covers entirely stop rendering; the rest render.
-    fix = [b for e, b in _entries_of(MOD_ROOT, "db/db05.HOP", ("MODL",))[1] if e["name"] == "pat_fix.dff"]
-    at = [(b, a) for e, b in _entries_of(OUTDIR, "db/db05.HOP", ("JSP ",))[1] if rw_sections(b)[0][1] == RW_CLUMP
-          for a in overlaid_atomics(b, fix[0])] if fix else []
-    flags = [struct.unpack_from("<I", b, s[3] + 32)[0] for e, b in _entries_of(OUTDIR, "db/db05.HOP", ("JSP ",))[1]
-             if rw_sections(b)[0][1] == RW_CLUMP for s in rw_sections(b) if s[1] == RW_ATOMIC]
-    ok = (len(at) == 5 and all(not struct.unpack_from("<I", b, a)[0] & RW_ATOMIC_RENDER for b, a in at)
-          and sum(not f & RW_ATOMIC_RENDER for f in flags) == 5)
-    print(f"  [{'ok' if ok else 'FAIL'}] JSP overlay: db05's 5 world atomics pat_fix.dff covers stop rendering "
-          f"(of {len(flags)}), collision unchanged")
-    bad += 0 if ok else 1
-    # ...and keeps the fogged look at one distance: the mod's own PLAT, only its three colour
+    # Exercise the data guards independently of the xbe hook checks above.
+    census = defaultdict(list)
+    for path, rel in walk_archives(OUTDIR):
+        with open(path, "rb") as fh:
+            data = fh.read()
+        historical_shapes(census, rel, data, parse_ahdr(data))
+    bad += check_historical_shapes(census)
+    # F83: keep the fogged look at one distance: the mod's own PLAT, only its three colour
     # multipliers changed (IP converts it - the driver's source edit).
     rows = plat_colour_rows()
     ok = [r for r, _a, _p in rows] == [r for r, _n, _k in PLAT_FOG_COLOUR]
@@ -7670,8 +7830,26 @@ def selftest():
 
 # ------------------------------------------------------------------- verify
 # Phase 4's verb, implemented early: the Phase 2 sweep is unverifiable without it.
-# The gate's check_conversion covers the sample only, and convert-log is a claim
-# the driver makes about itself - this reads the bytes instead.
+# The gate's check_conversion covers the sample only. Check the bytes themselves
+# and, separately, the driver's record of how those bytes were produced.
+
+
+# 1.2.3 after all five substitutions. Of the 37 generics measured without
+# substitutions, --csn supplies 33 CTOCs and --geom both JSP collision tables.
+GENERIC_FALLBACKS = {
+    "boot.HIP": ["RAW :F18ABAEF"],        # Spongeicon (F66)
+    "kf/kf02.HIP": ["LKIT:81C4D25D"],    # kf05_lightrig, zero bytes
+}
+
+
+def fallback_problem(rel, entry):
+    """Check the exact TYPE:assetID list even where a source edit changed the bytes."""
+    if entry.get("status") != "ok":
+        return f"no successful driver record for fallback check ({entry.get('status')})"
+    want = GENERIC_FALLBACKS.get(rel, [])
+    got = entry.get("fallbacks")
+    if got != want:
+        return f"driver generic fallbacks {got!r}, expected {want!r}"
 
 
 def verify(recs):
@@ -7720,7 +7898,9 @@ def verify(recs):
     n_ok = n_missing = 0
     bad = []
     unchanged = Counter()
+    conversions = load_convert_log(residue_only=False)  # dry runs never write out/
     font_only = set(text_font_only(OUTDIR, "<", used_only=False)) if os.path.isdir(OUTDIR) else set()
+    census = defaultdict(list)
     for rec in sorted(todo, key=lambda r: r["rel"]):
         rel = rec["rel"]
         path = os.path.join(OUTDIR, rel)
@@ -7759,6 +7939,9 @@ def verify(recs):
             bad.append(rel)
             print(f"  ! {rel}: " + "; ".join(problems))
             continue
+        problem = fallback_problem(rel, conversions.get("mod:" + rel, {}))
+        if problem:
+            problems.append(problem)
         # Declared, not failed: an asset of a convertible type whose bytes came out
         # exactly as the GameCube wrote them was either passed through by the driver
         # (a class IP lacks or could not round-trip) or is endian-neutral. Nothing
@@ -7886,14 +8069,7 @@ def verify(recs):
                       if m in mids and (f >> 4) & 3 == 2}
             if len(mids) != len(models) or culled != mids:
                 problems.append(f"{len(mids - culled)} paper boxes without CullMode Back (F84, no --text)")
-        for _r, model in (row for row in JSP_OVERLAY if row[0] == rel):
-            fix = [b for r in (rel[:-4] + ".HIP", rel) for f, b in _entries_of(MOD_ROOT, r, ("MODL",))[1]
-                   if f["name"] == model]
-            live = [a for e in oe if e["type"] == "JSP " for b in [payload(data, e["off"], e["size"])]
-                    if rw_sections(b)[0][1] == RW_CLUMP for a in overlaid_atomics(b, fix[0])
-                    if struct.unpack_from("<I", b, a)[0] & RW_ATOMIC_RENDER] if fix else [None]
-            if live:
-                problems.append(f"{len(live)} world atomics under {model} still render (F85, no --geom)")
+        historical_shapes(census, rel, data, oe)
         for _r, name, k in (row for row in PLAT_FOG_COLOUR if row[0] == rel):
             got = [struct.unpack_from("<3f", data, e["off"] + 0x38) for e in oe
                    if e["type"] == "PLAT" and e["name"] == name]
@@ -7910,11 +8086,14 @@ def verify(recs):
         else:
             n_ok += 1
 
-    print(f"\nverify: {n_ok} ok, {len(bad)} failed, {n_missing} with no output yet")
+    # Cross-archive checks require a complete sweep (paired sounds and shared textures).
+    census_bad = check_historical_shapes(census) if not bad and not n_missing else 0
+    print(f"\nverify: {n_ok} ok, {len(bad)} failed, {n_missing} with no output yet"
+          + (f", {census_bad} failed census checks" if census_bad else ""))
     if unchanged:
         print(f"  declared: {sum(unchanged.values())} convertible-type assets left with their "
               f"GameCube bytes - " + ", ".join(f"{t.strip()} {c}" for t, c in unchanged.most_common()))
-    if bad:
+    if bad or census_bad:
         return 1
     if n_missing:
         print("  (out/ holds a partial sweep - verify passes only over all of it)",
@@ -8177,20 +8356,30 @@ def gc_iso_archives():
     if _GC_ISO_FST is None:
         with open(GC_ISO, "rb") as fh:
             fst_off, fst_size = struct.unpack_from(">II", fh.read(0x440), 0x424)
+            disc_size = os.fstat(fh.fileno()).st_size
+            if fst_size < 12 or fst_off + fst_size > disc_size:
+                raise ValueError("invalid GameCube file table extent")
             fh.seek(fst_off)
             fst = fh.read(fst_size)
         n = struct.unpack_from(">I", fst, 8)[0]
         names, files = 12 * n, {}
+        if n < 1 or names > len(fst):
+            raise ValueError("invalid GameCube file table size")
 
         def walk(i, end, path):
             while i < end:
                 w0, off, size = struct.unpack_from(">III", fst, 12 * i)
-                name = fst[names + (w0 & 0xFFFFFF):].split(b"\0")[0].decode("latin-1")
+                start = names + (w0 & 0xFFFFFF)
+                name = fst[start:fst.index(b"\0", start)].decode("latin-1")
                 if w0 >> 24:
+                    if not i < size <= end:
+                        raise ValueError(f"invalid GameCube directory end at {path}{name}")
                     walk(i + 1, size, path + name + "/")
                     i = size
                 else:
                     if name.upper().endswith((".HIP", ".HOP")) and size:
+                        if off + size > disc_size:
+                            raise ValueError(f"truncated GameCube archive: {path}{name}")
                         files[path + name] = (off, size)
                     i += 1
         walk(1, n, "")
@@ -8629,11 +8818,13 @@ XBE_POKES = (
 )
 def give_powerup_indices(data, ents, en="<"):
     """The (S32) index of every link that sends GivePowerUp (0x101). An xBaseAsset - a payload
-    opening with its own assetID - keeps linkCount at +5 and its 32-byte links at the end:
-    receive u16, send u16, target, four params, argument, source check."""
+    opening with its own assetID - keeps linkCount at +5 and its 32-byte links at the end
+    (before LightKit on PLYR): receive u16, send u16, target, four params, argument, source check."""
     out = []
     for e in ents:
         p = data[e["off"]:e["off"] + e["size"]]
+        if e["type"] == "PLYR":
+            p = p[:-4]  # AssetPLYR.Serialize writes LightKit after SerializeLinks.
         if len(p) < 8 or struct.unpack_from(en + "I", p)[0] != e["id"] or p[5] * 32 > len(p) - 8:
             continue
         for at in range(len(p) - 32 * p[5], len(p), 32):
@@ -8726,21 +8917,14 @@ def package_plan(xmv_dir=None):
     tree is in the plan or in the excluded list with its reason. Raises ValueError on
     a name the Xbox cannot hold - FATX is case-insensitive and 42 characters long -
     and on an xmv_dir that lacks a port: a package has all of the mod's video or none."""
-    def walk(root, skip=()):
-        for dp, dn, fs in os.walk(root):
-            dn[:] = [d for d in dn if not (dp == root and d in skip)]
-            for f in fs:
-                p = os.path.join(dp, f)
-                yield os.path.relpath(p, root).replace(os.sep, "/"), p
-
     plan, excluded = {}, []
-    for rel, p in walk(GAME_ROOT, NOT_GAME):
+    for rel, p in walk_files(GAME_ROOT, NOT_GAME):
         if rel in NOT_GAME_FILES:
             excluded.append((rel, "not game data"))
         else:
             plan[rel] = ("patched" if rel == "default.xbe" else "retail", p)
     spelled = {rel.lower(): rel for rel in plan}
-    for rel, p in walk(MOD_ROOT):
+    for rel, p in walk_files(MOD_ROOT):
         reason = next((why for match, why in NOT_PACKAGED if match(rel)), None)
         if reason is None and os.path.getsize(p) == 0:
             reason = "zero-byte junk from the author's working folders (is_valid)"
@@ -8883,7 +9067,7 @@ def package(recs, xmv_dir=None):
     retail_bytes = sum(os.path.getsize(os.path.join(GAME_ROOT, rel)) for rel in plan
                        if os.path.exists(os.path.join(GAME_ROOT, rel)))
     with open(os.path.join(staging, "manifest.json"), "w", encoding="utf-8") as fh:
-        json.dump({"retail_root": GAME_ROOT, "mod_root": MOD_ROOT, "total_bytes": total,
+        json.dump({"version": DELUXE_VERSION, "retail_root": GAME_ROOT, "mod_root": MOD_ROOT, "total_bytes": total,
                    "bytes_by_source": dict(by_source),
                    "files": files,
                    "excluded": [{"rel": rel, "reason": why} for rel, why in excluded]},
