@@ -1298,6 +1298,8 @@ def sndi_gc_bytes(row):
 # field, GC +96 big-endian, Xbox +24 little-endian (F40). The Xbox row's first 20
 # bytes are a WAVEFORMATEX; retail uses two of its tags.
 SND_KINDS = ("SND ", "SNDS")
+RB03_HOP = "rb/rb03.HOP"
+RB03_STOCK_SND = (0x35AE9460, 0x2407BC86, 0xB837303F, 0x0A622090)
 XBOX_PCM = 1
 XBOX_ADPCM = 105            # 0x69: mono blocks of 36 bytes, 64 samples each (F42)
 XADPCM_BLOCK = 36
@@ -1512,7 +1514,39 @@ def xbox_sndi_row(row, tag):
                        1 if loop else 0, 0)
 
 
-def build_xbox_sndi(gc_buf, tag_of):
+def rb03_stock_sounds(data):
+    """RB03 originals missing even from the GameCube disc's SNDI (F40).
+
+    Recover a retail (row, PCM) pair only for the same SND id and name and an
+    unedited disc payload. No name-only fallback or substitution in other scenes.
+    """
+    def sounds(archive):
+        return {e["id"]: (e["name"], payload(archive, e["off"], e["size"]))
+                for e in parse_ahdr(archive) if e["type"] == "SND " and e["id"] in RB03_STOCK_SND}
+
+    gc = gc_iso_read(RB03_HOP)
+    if not gc:
+        raise ValueError(f"missing GameCube original: {RB03_HOP}")
+    with open(os.path.join(GAME_ROOT, RB03_HOP), "rb") as fh:
+        xb = fh.read()
+    mod, original, retail = sounds(data), sounds(gc), sounds(xb)
+    rows = sndi_rows_by_id(xb)
+    described = sndi_rows_by_id(data)
+    restored = {}
+    for sid in RB03_STOCK_SND:
+        if sid in described or sid not in mod or not mod[sid][1] or mod[sid] != original.get(sid):
+            continue
+        name, pcm = retail.get(sid, (None, None))
+        row = rows.get(sid)
+        if (name != mod[sid][0] or not pcm or not row
+                or struct.unpack_from("<hh", row) != (XBOX_PCM, 1)
+                or struct.unpack_from("<I", row, 20)[0] != len(pcm)):
+            raise ValueError(f"{RB03_HOP}: missing or invalid Xbox original for {sid:08X}")
+        restored[sid] = row, pcm
+    return restored
+
+
+def build_xbox_sndi(gc_buf, tag_of, extra_snd=()):
     """A GC SNDI table rewritten as retail's dialect: `<iii` counts, then one 44-byte
     row per GC row in the same order (SND, SNDS, CIN). `tag_of(sound_id)` says how
     that sound's payload is encoded; the row's dataSize follows from it.
@@ -1521,8 +1555,9 @@ def build_xbox_sndi(gc_buf, tag_of):
     as retail describes them: nCIN is 0 in all 63 of its tables, and b1/b101's 26 +
     60 + 4 is retail's 26 + 64 + 0 row for row (F65)."""
     _layout, ns, nss, ncin, rows = sndi_layout(gc_buf)
-    return struct.pack("<iii", ns, nss + ncin, 0) + b"".join(
-        xbox_sndi_row(r, tag_of(struct.unpack_from(">I", r, 96)[0])) for r in rows)
+    encoded = [xbox_sndi_row(r, tag_of(struct.unpack_from(">I", r, 96)[0])) for r in rows]
+    encoded[ns:ns] = extra_snd  # resident SND must precede all streamed SNDS
+    return struct.pack("<iii", ns + len(extra_snd), nss + ncin, 0) + b"".join(encoded)
 
 
 def snr_db(got, ref):
@@ -2007,7 +2042,8 @@ def sound_transcode_verb(recs, args):
 
     A payload's row is its own archive's when it has one, else the one distinct row
     any other mod archive gives that id; with none, or two that differ, it is
-    refused and keeps its GameCube bytes - no row anywhere describes it (F40).
+    refused and keeps its GameCube bytes (F40). Exception: RB03's four proven
+    originals with no GC row recover their unmodified Xbox rows and PCM together.
     index.tsv is the driver's (`mod_rel, asset_id, payload`); flags.tsv lists what
     the run has to look at.
     """
@@ -2068,10 +2104,13 @@ def sound_transcode_verb(recs, args):
         data = read(MOD_ROOT, rel)
         ents = parse_ahdr(data)
         rows_here = []              # (asset id, published path)
+        stock = rb03_stock_sounds(data) if rel == RB03_HOP else {}
         for e in ents:
             if e["type"] not in SND_KINDS:
                 continue
             sid, pair = e["id"], f"{e['type']}:{e['name']}"
+            if sid in stock:
+                continue
             row = row_for(rel, sid)
             if row is None:
                 refused["no row anywhere" if not rows_of.get(sid)
@@ -2124,13 +2163,21 @@ def sound_transcode_verb(recs, args):
                 if len(tags) != 1:
                     flags.append((rel, str(sid), "no-payload" if not tags else "mixed-tag"))
                 return tags.pop() if len(tags) == 1 else XBOX_PCM
-            new = build_xbox_sndi(graw, tag_of)
-            path = os.path.join(rel.replace("/", os.sep), f"{sndi['id']}.bin")
-            if emit:
-                os.makedirs(os.path.dirname(os.path.join(emit, path)), exist_ok=True)
-                with open(os.path.join(emit, path), "wb") as fh:
-                    fh.write(new)
-            rows_here.append((sndi["id"], path))
+            new = build_xbox_sndi(graw, tag_of, [row for row, _ in stock.values()])
+            writes = {sid: pcm for sid, (_, pcm) in stock.items()}
+            writes[sndi["id"]] = new
+            for sid, buf in writes.items():
+                path = os.path.join(rel.replace("/", os.sep), f"{sid}.bin")
+                if emit:
+                    os.makedirs(os.path.dirname(os.path.join(emit, path)), exist_ok=True)
+                    with open(os.path.join(emit, path), "wb") as fh:
+                        fh.write(buf)
+                rows_here.append((sid, path))
+                if sid in stock:
+                    notes["Xbox originals restored"] += 1
+                    if args.oracle:
+                        back = read(emit, path) if emit else buf
+                        checks.append(("pcm", back == buf and any(xbox_sound_samples(stock[sid][0], back))))
             n_sndi += 1
             for r in parsed[4]:
                 sid = struct.unpack_from(">I", r, 96)[0]
@@ -2173,7 +2220,8 @@ def sound_transcode_verb(recs, args):
             fh.write("mod_rel\tasset_id\treason\n")
             for row in sorted(set(flags)):
                 fh.write("\t".join(row) + "\n")
-        print(f"\nemit: {emit} ({len(index)} index rows over {len(done) + n_sndi} files; "
+        n_files = len(done) + n_sndi + notes["Xbox originals restored"]
+        print(f"\nemit: {emit} ({len(index)} index rows over {n_files} files; "
               f"index.tsv, flags.tsv)")
     # PCM is the decode to the sample (F41), so one that does not read back fails the run;
     # ADPCM is lossy by design and only scored.
@@ -6933,7 +6981,8 @@ def selftest():
     # The budget branch (F44): the ADPCM fallback is for the archives whose in-RAM
     # SND, as PCM, would outweigh the heaviest retail archive - measured to be
     # rb/rb03.HOP. b1/b103.HOP (no retail twin, 16.5 MiB as PCM) is over it; the
-    # mod's own rb/rb03.HOP, the same level, is not, and must stay PCM.
+    # mod's DSP transcodes stay PCM. The four separately restored Xbox originals
+    # add 215,310 resident bytes without re-encoding the rest of the archive.
     def _ram(root, rel):
         with open(os.path.join(root, rel), "rb") as fh:
             d = fh.read()
@@ -6947,7 +6996,22 @@ def selftest():
     light = snd_ram_bytes(d, rows_rb.get)
     ok = light <= cap < heavy
     print(f"  [{'ok' if ok else 'FAIL'}] SND budget: b1/b103.HOP {heavy} B as PCM > retail "
-          f"rb/rb03.HOP {cap} B >= mod rb/rb03.HOP {light} B")
+          f"rb/rb03.HOP {cap} B >= mod rb/rb03.HOP transcodes {light} B")
+    bad += 0 if ok else 1
+
+    # The missing rows must be resident, before the 22 streams. A one-byte mod
+    # edit must disqualify that sound alone from retail recovery.
+    stock = rb03_stock_sounds(d)
+    rb = next(e for e in parse_ahdr(d) if e["id"] == 0x35AE9460)
+    edited = bytearray(d)
+    edited[rb["off"]] ^= 1
+    table = next(payload(d, off, size) for t, _n, off, size in parse_entries(d) if t == "SNDI")
+    x = sndi_layout(build_xbox_sndi(table, lambda _sid: XBOX_PCM, [r for r, _ in stock.values()]))
+    ok = (x and x[1:4] == (76, 22, 0)
+          and [struct.unpack_from("<II", r, 20) for r in x[4][72:76]] == [
+              (65258, 0x35AE9460), (45528, 0x2407BC86), (45824, 0xB837303F), (58700, 0x0A622090)]
+          and set(rb03_stock_sounds(bytes(edited))) == {0x2407BC86, 0xB837303F, 0x0A622090})
+    print(f"  [{'ok' if ok else 'FAIL'}] RB03 SNDI: 76 resident, 22 streams, edited sound protected")
     bad += 0 if ok else 1
 
     # The Xbox SNDI the transcode writes must read back as retail's dialect and say
@@ -7524,8 +7588,9 @@ def selftest():
     want = [0x108, 0x109, *cave, *range(0x8B47, 0x8B5F), *range(0x91A9, 0x91B0), *range(0x3744B, 0x37451),
             0x10674D, *range(0x10674F, 0x106754), 0x1067A6, *range(0x1067A8, 0x1067AD), 0x1A747A,
             *range(0xF4380, 0xF4387), *range(0xF4670, 0xF4678), *range(0x16359C, 0x1635A1), *range(0x100E35, 0x100E3A),
+            *range(0x2291, 0x2295), 0x16325D, 0x16325E, *range(0x266990, 0x266993),
             *range(0x130057, 0x13005D), *range(0x130071, 0x130076), *range(0xB5C66, 0xB5C6E), *range(0x9B983, 0x9B98B),
-            *range(0x1B5EF, 0x1B5F5), *range(0x3E230, 0x3E267)]
+            *range(0x1B5EF, 0x1B5F5), *range(0x3E230, 0x3E267), *range(0x1065F0, 0x1065F4)]
     ok = (diff == sorted(want) and (raw[0x1A747A], got[0x1A747A]) == (0x7D, 0xEB)
           and got[0x10674D:0x106754] == got[0x1067A6:0x1067AD] == bytes.fromhex("8b009090909090"))
     try:
@@ -7589,17 +7654,30 @@ def selftest():
     print(f"  [{'ok' if ok else 'FAIL'}] xbe entrails: every scene's setup empties the entrail table, "
           f"or the menu updates the last scene's freed platforms (the quit freeze)")
     bad += 0 if ok else 1
-    # F78: the sound-bank sweep at scene setup (0x173560: for bank [edi], name = its asset's name,
-    # strstr(name, "MNU5")) enters the hook, which drops a bank whose asset has no name left.
+    # F78/F87: a shared sound is no proof of ownership. The SNDI is the bank pointer.
+    # Check the load guard, the unload callback, the original free path and the NULL name guard.
     at = 0x17359C - 0x10000
-    ok = (got[at] == 0xE9 and at + 5 + struct.unpack_from("<i", got, at + 1)[0] == XBE_SNDBANK_AT
+    ok = (call(0x12290) == 0x10DA0
+          and got[0xDA0:0xDB0] == bytes.fromhex("8b070b4704740e833d301c38000e7305")
+          and got[0xDB0:0xDB8] == bytes.fromhex("e90b25160031c0c3")
+          and got[0x16325D:0x16325F] == bytes.fromhex("eb5e")
+          and got[0x1632BD:0x1632C0] == bytes.fromhex("5f5ec3")
+          and struct.unpack_from("<I", got, 0x266990)[0] == 0x10000 + XBE_BANKDROP_AT
+          and got[0xE80:0xE8D] == bytes.fromhex("56578b7c240ca1301c380089c1")
+          and got[0xEB9:0xEC9] == bytes.fromhex("c704854805370000000000e9aa231600")
+          and got[at] == 0xE9 and at + 5 + struct.unpack_from("<i", got, at + 1)[0] == 0xDB8
           and raw[at:at + 5] == bytes.fromhex("687cd32600")
-          and raw[0x173580 - 0x10000:0x173587 - 0x10000] == bytes.fromhex("8b34bd48053700")
-          and raw[0x1735AC - 0x10000:0x1735B2 - 0x10000] == bytes.fromhex("0f8595000000")
           and got[XBE_SNDBANK_AT:XBE_SNDBANK_AT + len(XBE_SNDBANK_HOOK)] == XBE_SNDBANK_HOOK
           and got[XBE_BANKDROP_AT:XBE_BANKDROP_AT + len(XBE_BANKDROP)] == XBE_BANKDROP)
-    print(f"  [{'ok' if ok else 'FAIL'}] xbe sound banks: the setup sweep drops a bank whose archive is gone "
-          f"(a scene with sounds in its HIP and its HOP leaks one - retail has none, the mod 6)")
+    changed = bytearray(raw)
+    changed[0x266990] = 1
+    try:
+        xbe_patch(changed)
+        ok = False
+    except ValueError:
+        pass
+    print(f"  [{'ok' if ok else 'FAIL'}] xbe sound banks: no empty or 15th push, "
+          "unload each SNDI by pointer and clear its slot")
     bad += 0 if ok else 1
     # F79: ztextbox::load's backdrop lookup (0x110e30 -> xSTFindAsset 0x163a10) enters the hook,
     # which leaves the backdrop texture 0 (zeroed at 0x110e21) when the asset is not there.
@@ -7644,6 +7722,22 @@ def selftest():
           and {(i, va) for i, va, *_ in XBE_POKES} >= {(43487, flags), (43488, flags + 1)})
     print(f"  [{'ok' if ok else 'FAIL'}] xbe 1.1 flags: Free Bubble Bowl Aim and Floaty Bubble Spin read "
           f"the flags GivePowerUp 43488/43487 set, as 1.1's main.dol patch does")
+    bad += 0 if ok else 1
+    # F86: only Start's second call is filtered. Check the hook's selection criterion
+    # against the actual Xbox UI: all eleven increment links come first in their toggle.
+    toggles = {}
+    for e, b in _entries_of(OUTDIR, "hb/hb00.HIP", ("UIFT", "UI  "))[1]:
+        for i in range(b[5]):
+            rx, tx, dest = struct.unpack_from("<HHI", b, len(b) - 32 * (b[5] - i))
+            if (rx, tx) == (0x3F, 0x0B):
+                toggles[e["id"]] = (i, dest)
+    ok = (len(toggles) == 11 and all(i == 0 for i, _ in toggles.values())
+          and toggles.get(0xFC979EFE) == (0, 0xA0C62D12) and toggles.get(0x88530383) == (0, 0x44E0A22B)
+          and call(0x1165E2) == call(0x11669A) == 0x134280 and call(0x1165EF) == 0x10AB8
+          and got[0xAB8:0xAE0] == bytes.fromhex("8b15005e2a00 85d2 741e 813a30304248 7516 "
+                                               "80790500 7410 8b5108 85d2 7409 813a3f000b00 7501 c3")
+          and jmp_to(0x10AE0, 0x134280 - 0x10000))
+    print(f"  [{'ok' if ok else 'FAIL'}] xbe HB00: Start preserves {len(toggles)} toggles, A still selects")
     bad += 0 if ok else 1
     # F83: b106/b109's moon PIPT gains b108's IgnoreFog entry. The writer is IP's AssetPIPT: out/
     # holds either IP's table (un-swept) or this one, and the leading entries are IP's either way.
@@ -7753,6 +7847,12 @@ def selftest():
     with open(os.path.join(MOD_ROOT, "boot.HIP"), "rb") as fh:
         mb = {e["name"]: e["id"] for e in parse_ahdr(fh.read())}
     bus = psubs.get(("mn/mnu4.HIP", m4["MNU4 BUSSTOP TXT"]), b"")
+    # The low-space warning must also work without a single TEXT lookup.
+    warning = psubs.get(("mn/mnu4.HIP", 0x59A30053), b"")
+    ok = (b"Autosave failed" in warning and b"Xbox" in warning and b"free blocks" in warning
+          and not re.search(rb"\{(?:i|insert):", warning))
+    print(f"  [{'ok' if ok else 'FAIL'}] MNU4 autosave: Xbox low-space warning, no includes")
+    bad += 0 if ok else 1
     ok = (("boot.HIP", mb["button_exitlevel_text"]) not in psubs
           and ("mn/mnu4.HIP", m4["DISABLE_CC_TEXT"]) not in psubs
           and bus == b"Pull the {i:button_picture_05} Trigger to switch characters")
@@ -7989,6 +8089,12 @@ def verify(recs):
             problems.append(f"{gc_sndi} SNDI not xbox-table (un-swept sound)")
         if size_bad:
             problems.append(f"{size_bad} sound payloads differ from their row's dataSize")
+        if rel == RB03_HOP:
+            # A length check alone misses a sound with no row at all.
+            emitted = {e["id"]: payload(data, e["off"], e["size"]) for e in oe if e["type"] == "SND "}
+            for sid, (row, pcm) in rb03_stock_sounds(sdata).items():
+                if xrows.get(sid) != row or emitted.get(sid) != pcm:
+                    problems.append(f"RB03 {sid:08X} missing or mismatched Xbox sound/row")
 
         # Geometry: no MODL or clump JSP may still carry GameCube native geometry -
         # an output of an un-swept run, or a re-encode the driver silently dropped.
@@ -8050,6 +8156,11 @@ def verify(recs):
                          for e in oe if e["type"] == "TEXT")
         if unresolved:
             problems.append(f"{unresolved} TEXT include a TEXT only font.HIP defines (no --text)")
+        if rel == AUTOSAVE_FAILED[0]:
+            warnings = [text_body(payload(data, e["off"], e["size"]), "<")
+                        for e in oe if e["type"] == "TEXT" and e["id"] == AUTOSAVE_FAILED[1]]
+            if warnings != [AUTOSAVE_XBOX]:
+                problems.append("MNU4 autosave: expected the self-contained Xbox low-space warning")
         backdrop = [n for r, n in UI_RETAIL_Z if r == rel]
         if backdrop:
             twin = {e["name"]: b for e, b in _entries_of(GAME_ROOT, rel, ("UI  ",))[1]}
@@ -8450,6 +8561,16 @@ def _original_trees(rels, kind):
     return gc, xb
 
 
+# F75: retail Xbox's low-space message includes blacktext, absent from DELUXE.
+# Use the game's keyword and Options colours inline. Apply only after matching
+# the unchanged GameCube original, so a custom warning is never overwritten.
+AUTOSAVE_FAILED = ("mn/mnu4.HIP", 0x59A30053)
+AUTOSAVE_XBOX = (b"{red=.42}{blue=0}{green=.13}Autosave failed!{~:c}{n}"
+                 b"Your Xbox does not have enough free blocks to create a new save game.{n}"
+                 b"Autosave is disabled. Free up space, then save your game from "
+                 b"{red=0}{blue=0}{green=0.2}Options{~:c} in the Pause Menu to enable autosave again.")
+
+
 def platform_texts(rels=None):
     """F75 for TEXT. ({(rel, assetID): the Xbox original's characters}, census Counter,
     [(rel, name, why) refused]) over the mod's rels (None: all). Selected: the mod's
@@ -8476,6 +8597,8 @@ def platform_texts(rels=None):
             if x is None:
                 census[why] += 1
                 continue
+            if (rel, e["id"]) == AUTOSAVE_FAILED:
+                x = AUTOSAVE_XBOX
             missing = {m.decode("latin-1") for m in re.findall(rb"\{i:([^}]*)\}", x)} - defined
             if missing:
                 refused.append((rel, e["name"], "includes " + ", ".join(sorted(missing))))
@@ -8619,7 +8742,8 @@ NOT_PACKAGED = (
 # F73: GivePowerUp's store `PowerUp[(S32)param] = 1` (unbounded, as on the GameCube) calls
 # the cave instead - in the player's event callback (0x47444, `bl` = its return value 1)
 # and in 0x18D40's, the other handler of event 0x101.
-XBE_BLOOM_AT = 0xB00      # F76: after the GivePowerUp cave's table; its (scene, strength) rows follow it
+XBE_START_AT = 0xAB8      # F86: just after the GivePowerUp table's sentinel
+XBE_BLOOM_AT = 0xB00      # F76: its (scene, strength) rows follow it
 XBE_ENTRAIL_AT = 0xD80    # F77: after the bloom rows
 XBE_SNDBANK_AT = 0xDA0    # F78: after the entrail hook
 XBE_TEXTBOX_AT = 0xDD0    # F79: after the sound-bank hook
@@ -8628,6 +8752,7 @@ XBE_BOSS_AT = 0xE10       # F81: after the group hooks; two entries, Sandy and P
 XBE_BOWL_AT = 0xE50       # F86: after the boss hooks
 XBE_FLAGS_AT = 0xE70      # F86: DELUXE 1.1's two flag bytes (Floaty, then Bowl), zero at boot as its sbss
 XBE_BANKDROP_AT = 0xE80   # F87: the sound-bank removal, after the flags
+XBE_SNDI_TYPE = 0x266970  # file offset of SNDI's 40-byte asset type descriptor (.data VA 0x275FB0)
 XBE_PATCHES = (
     ("media check", "e8cafdffff85c07d", "e8cafdffff85c0eb"),
     ("zUIFont Visible text id", "85c08b7424147410d900e81c6f0a00", "85c08b74241474108b009090909090"),
@@ -8653,14 +8778,14 @@ XBE_PATCHES = (
     # 0x3F76E628, a float). Every scene's setup (0x104670) enters XBE_ENTRAIL_HOOK first.
     ("entrails at scene setup", "83ec38538b5c2440558b6c2448",
      "e9" + struct.pack("<i", XBE_ENTRAIL_AT - (0x104670 - 0x10000 + 5)).hex() + "909090558b6c2448"),
-    # F78: the Xbox keeps a list of loaded sound banks (0x370548, count 0x381c30), one per
-    # archive's sounds, and at every scene setup sweeps it (0x173560): each bank's asset name,
-    # strstr(name, "MNU5"), then re-reads the bank's file by that name. A retail scene has
-    # sounds in its HOP only; a mod scene with sounds in its HIP *and* its HOP (dbc2-5, ex03,
-    # ex05) leaks one bank past its exit, whose asset is gone: the name is NULL and strstr
-    # faults (the quit from dbc2). XBE_SNDBANK_HOOK drops such a bank from the list instead.
-    ("sound bank of a gone archive", "8be8687cd3260055e859910400",
-     "8be8e9" + struct.pack("<i", XBE_SNDBANK_AT - (0x17359C - 0x10000 + 5)).hex() + "55e859910400"),
+    # F78/F87: one scene may have two banks, or empty SNDIs. The first sound can be in
+    # another archive (EX03 -> GL03, EX05 -> BC03). Only the asset unload knows ownership.
+    ("guard SNDI load", "8bfbe82b10160085c05f5e750f",
+     "8bfbe8" + struct.pack("<i", XBE_SNDBANK_AT - 0x2295).hex() + "85c05f5e750f"),
+    # Stop voices as before, then return at 0x1732BD without blindly popping the top bank.
+    ("stop voices without popping", "7ceaa1301c38008b3c8544053700", "7ceaeb5e1c38008b3c8544053700"),
+    ("skip NULL bank name", "8be8687cd3260055e859910400",
+     "8be8e9" + struct.pack("<i", XBE_SNDBANK_AT + 24 - (0x17359C - 0x10000 + 5)).hex() + "55e859910400"),
     # F79: ztextbox::load looks its backdrop texture up (xSTFindAsset) and reads the result with
     # no NULL check, as the GameCube does - where a read of address 0 does not fault. hbc1's two
     # text boxes (SHADYSHOALSTIMER_TXBX_01, TIMER_TEXTBOX0) name 0x8A67FA81, which no archive
@@ -8693,6 +8818,11 @@ XBE_PATCHES = (
     ("Floaty Bubble Spin flag",
      "d94104d81ddcd42600dfe0f6c4057a07ba01000000eb0233d2d9442408d81ddcd42600dfe0f6c4057a07b801000000eb0233c03bd07403897104",
      "803d" + struct.pack("<I", 0x10000 + XBE_FLAGS_AT).hex() + "01" "7531" + "90" * 46 + "897104"),
+    # F86: Xbox Start sends 0x47 then synthesises 0x3F on the same UI. In HB00
+    # that second event toggles the highlighted option just as the prompt opens.
+    # Redirect only this second call. Explicit A uses 0x11669A.
+    ("HB00 Start on a game option", "53b83f0000008bcbe88cdc0100",
+     "53b83f0000008bcbe8" + struct.pack("<i", XBE_START_AT - (0x1165F4 - 0x10000)).hex()),
 )
 
 # F76: each world's retail bloom strength - the median (high) of its retail scenes' values in
@@ -8744,31 +8874,29 @@ XBE_TEXTBOX_HOOK = bytes.fromhex(
     "83c408" "85c0"                             # pop the lookup's arguments; the asset found?
     "0f84" + struct.pack("<i", 0x110E40 - (0x10000 + XBE_TEXTBOX_AT + 11)).hex() +   # no: texture stays 0
     "8b10" "e9" + struct.pack("<i", 0x110E3A - (0x10000 + XBE_TEXTBOX_AT + 18)).hex())   # yes: as retail
+# F78/F87: 0x12260 allocates one copy of SNDI and returns that same pointer to the packer.
+# Returning 0 to 0x12295 frees it before registration. No empty slots or write to 0x370580.
 XBE_SNDBANK_HOOK = bytes.fromhex(
-    "85ed" "740a"                               # the bank's name (ebp): none -> drop it
-    "687cd32600" "e9" + struct.pack("<i", 0x1735A1 - (0x10000 + XBE_SNDBANK_AT + 14)).hex() +  # push "MNU5"; on
-    "83c408"                                    # drop: pop the name lookup's two arguments
-    "e9" + struct.pack("<i", XBE_BANKDROP_AT - (XBE_SNDBANK_AT + 22)).hex())   # and remove the bank
-# F87: removed and freed, not nulled. The list (0x370548, count 0x381c30) is a stack of 14 slots
-# (0x370580 starts the next table), popped one per archive at an exit; a nulled slot kept its place,
-# so each dbc1/dbc2/dbc4 quit grew the count by one until a push wrote past the 14th slot, and the
-# bank's samples stayed allocated (~2 MB a challenge: the console's free RAM 26.6 -> 22.0 MB over a
-# session, then BBC1's load ran out - crumbs, 2026-10-12; xemu survives both). Banks above slide
-# down, the count drops, edi steps back so the sweep's edi++ revisits the slot; then the bank is
-# freed as the game's own unload (0x173273-0x1732b9) frees the top one. Assembled at 0x10E80.
+    "8b070b4704" "740e"                         # sounds | streams == 0 -> reject
+    "833d301c38000e" "7305"                     # unsigned count >= 14 -> reject
+    "e9" + struct.pack("<i", 0x1732C0 - (0x10000 + XBE_SNDBANK_AT + 21)).hex() +
+    "31c0c3"                                    # reject: xor eax, eax; ret
+    "85ed740a" "687cd32600"                     # +24: setup sweep, name present -> push "MNU5"
+    "e9" + struct.pack("<i", 0x1735A1 - (0x10000 + XBE_SNDBANK_AT + 38)).hex() +
+    "83c408"                                    # absent: pop lookup args and skip strstr
+    "e9" + struct.pack("<i", 0x173647 - (0x10000 + XBE_SNDBANK_AT + 46)).hex())
+# The SNDI unload callback receives the actual bank. Remove that pointer, compact even
+# on out-of-order unload, then use retail's complete sample and buffer cleanup. Its
+# epilogue restores edi and esi from the two pushes here (as in 0x173240).
 XBE_BANKDROP = bytes.fromhex(
-    "ff34bd48053700"                            # push banks[edi]
-    "89f9a1301c38004839c17d11"                  # ecx = edi; eax = count - 1; ecx >= eax: done
-    "8b148d4c05370089148d4805370041ebe5"        # banks[ecx] = banks[ecx + 1]; ecx++; loop
-    "a3301c3800c704854805370000000000"          # count = eax; banks[count] = NULL
-    "4f58535657"                                # edi -= 1; eax = the bank; save ebx, esi, edi
-    "89c78b0731db85c0762b8d7734"                # for each of its [edi] samples at +0x34, 0x2c apart:
-    "8b0685c074186a006a0050e8cf0b1f00"          #   0x201aa5(sample, 0, 0)
-    "8b0650e899e71e00c70600000000"              #   0x1ff677(sample); sample = 0
-    "8b074383c62c39c372d8"
-    "8b4f0851ff15b8d23a0057ff15b8d23a0083c408"  # free(bank[8]); free(bank)
-    "5f5e5be93d271600")                         # restore; the next bank (0x173647)
-assert XBE_BANKDROP_AT == 0xE80 and len(XBE_BANKDROP) == 138
+    "56578b7c240c" "a1301c380089c1"             # edi = bank, eax = ecx = count
+    "49780b" "393c8d48053700" "75f4"            # --ecx; negative -> missing; loop until match
+    "eb03" "5f5ec3"                             # found -> compact; missing -> return
+    "48a3301c3800" "39c17d11"                   # count = --eax; ecx >= eax -> clear tail
+    "8b148d4c05370089148d4805370041ebeb"        # banks[i] = banks[i+1]; i++; loop
+    "c704854805370000000000"                    # banks[count] = NULL
+    "e9" + struct.pack("<i", 0x173273 - (0x10000 + XBE_BANKDROP_AT + 73)).hex())
+assert len(XBE_SNDBANK_HOOK) == 46 and len(XBE_BANKDROP) == 73
 XBE_GRUP_HOOK = bytes.fromhex(
     "85db" "7406" "f7f3" "89542418"             # random: itemCount 0 -> no divide; else as retail
     "e9" + struct.pack("<i", 0x140076 - (0x10000 + XBE_GRUP_AT + 15)).hex() +
@@ -8785,6 +8913,14 @@ XBE_BOSS_HOOK = bytes.fromhex(
     "83c604" "4d"
     "0f85" + struct.pack("<i", 0xAB983 - (0x10000 + XBE_BOSS_AT + 59)).hex() +
     "e9" + struct.pack("<i", 0xAB9B7 - (0x10000 + XBE_BOSS_AT + 64)).hex())
+# EAX = 0x3F, ECX = UI. Retail's dispatcher immediately overwrites EDX.
+# Only the eleven HB00 toggles start with a Select -> Increment link.
+XBE_START_HOOK = bytes.fromhex(
+    "8b15005e2a00 85d2 741e"                   # no current scene -> dispatch
+    "813a30304248 7516"                        # scene id != HB00 -> dispatch
+    "80790500 7410 8b5108 85d2 7409"           # no links -> dispatch
+    "813a3f000b00 7501 c3"                     # 0x3F -> 0x0B: return to caller's stack cleanup
+    "e9" + struct.pack("<i", 0x134280 - (0x10000 + XBE_START_AT + 45)).hex())
 XBE_BOWL_HOOK = bytes.fromhex(
     "803d" + struct.pack("<I", 0x10000 + XBE_FLAGS_AT + 1).hex() + "00" "7506"   # the Bowl flag set? skip
     "d80df8d52600"                              # else fmul [0.1], as retail
@@ -8851,8 +8987,8 @@ XBE_CAVE = bytes.fromhex(
 
 
 def xbe_patch(raw):
-    """retail's xbe with XBE_PATCHES applied, nothing else. Raises ValueError unless
-    .text holds each patch's retail bytes exactly once."""
+    """Patch retail's .text, header hooks and SNDI unload callback. Require each
+    instruction pattern exactly once and the original SNDI type descriptor."""
     base, = struct.unpack_from("<I", raw, 0x104)
     nsec, table = struct.unpack_from("<II", raw, 0x11C)
     for i in range(nsec):
@@ -8871,7 +9007,8 @@ def xbe_patch(raw):
         struct.pack("<If", int.from_bytes(s.encode(), "big"), bloom_strength(s))
         for s in sorted(bloom_scenes())) + bytes(8)
     if struct.unpack_from("<I", raw, 0x108)[0] != 0xA24 or any(raw[0xA24:text_at]) \
-            or XBE_CAVE_AT + len(XBE_CAVE) > XBE_CAVE_TABLE - base or cave_end > XBE_BLOOM_AT \
+            or XBE_CAVE_AT + len(XBE_CAVE) > XBE_CAVE_TABLE - base or cave_end > XBE_START_AT \
+            or XBE_START_AT + len(XBE_START_HOOK) > XBE_BLOOM_AT \
             or XBE_BLOOM_AT + len(bloom) > XBE_ENTRAIL_AT             or XBE_ENTRAIL_AT + len(XBE_ENTRAIL_HOOK) > XBE_SNDBANK_AT             or XBE_SNDBANK_AT + len(XBE_SNDBANK_HOOK) > XBE_TEXTBOX_AT             or XBE_TEXTBOX_AT + len(XBE_TEXTBOX_HOOK) > XBE_GRUP_AT             or XBE_GRUP_AT + len(XBE_GRUP_HOOK) > XBE_BOSS_AT             or XBE_BOSS_AT + len(XBE_BOSS_HOOK) > XBE_BOWL_AT             or XBE_BOWL_AT + len(XBE_BOWL_HOOK) > XBE_FLAGS_AT or XBE_FLAGS_AT + 2 > XBE_BANKDROP_AT or XBE_BANKDROP_AT + len(XBE_BANKDROP) > XBE_HEADERS or XBE_HEADERS > text_at:
         raise ValueError("xbe: the header's tail is not retail's zeros - no room for the cave")
     for _i, va, old, _new, what in XBE_POKES:
@@ -8880,10 +9017,14 @@ def xbe_patch(raw):
     struct.pack_into("<I", out, 0x108, XBE_HEADERS)
     out[XBE_CAVE_AT:XBE_CAVE_AT + len(XBE_CAVE)] = XBE_CAVE
     out[XBE_CAVE_TABLE - base:cave_end - 12] = rows
+    out[XBE_START_AT:XBE_START_AT + len(XBE_START_HOOK)] = XBE_START_HOOK
     out[XBE_BLOOM_AT:XBE_BLOOM_AT + len(bloom)] = bloom
     out[XBE_ENTRAIL_AT:XBE_ENTRAIL_AT + len(XBE_ENTRAIL_HOOK)] = XBE_ENTRAIL_HOOK
     out[XBE_SNDBANK_AT:XBE_SNDBANK_AT + len(XBE_SNDBANK_HOOK)] = XBE_SNDBANK_HOOK
     out[XBE_BANKDROP_AT:XBE_BANKDROP_AT + len(XBE_BANKDROP)] = XBE_BANKDROP
+    if raw[XBE_SNDI_TYPE:XBE_SNDI_TYPE + 40] != struct.pack("<4s8xI24x", b"IDNS", 0x12260):
+        raise ValueError("xbe: expected retail SNDI descriptor with no unload callback")
+    struct.pack_into("<I", out, XBE_SNDI_TYPE + 0x20, base + XBE_BANKDROP_AT)
     out[XBE_TEXTBOX_AT:XBE_TEXTBOX_AT + len(XBE_TEXTBOX_HOOK)] = XBE_TEXTBOX_HOOK
     out[XBE_GRUP_AT:XBE_GRUP_AT + len(XBE_GRUP_HOOK)] = XBE_GRUP_HOOK
     out[XBE_BOSS_AT:XBE_BOSS_AT + len(XBE_BOSS_HOOK)] = XBE_BOSS_HOOK
