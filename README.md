@@ -192,6 +192,13 @@ You must supply legally obtained copies of both games and DELUXE.
 The port and patcher code is licensed under **GPL-3.0**. See `LICENSE` in the repository
 or `licenses/SalustLab-patcher-GPL-3.0.txt` in the release ZIP.
 
+## Support
+
+If you'd like to support my work on the Xbox port and its conversion tools, you can
+[buy me a coffee on Ko-fi](https://ko-fi.com/salustlab).
+
+All DELUXE content belongs to Gravity. This is an independent, unofficial port.
+
 ---
 
 <p align="center"><sub>Original Xbox port and patcher by <b>SalustLab</b> · DELUXE by <b>Gravity</b></sub></p>
