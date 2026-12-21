@@ -8,7 +8,7 @@
 # The tools are pinned by sha1 because the player's emit must reproduce ours byte for byte:
 # FFmpeg's encoder output (the XMV video) differs between builds.
 #
-#   BFBB_VENDOR   vendor root (default below): xdelta3/, xdvdfs/
+#   BFBB_VENDOR   vendor root containing xdelta3/, xdvdfs/ or its IndustrialPark checkout
 #   BFBB_FFMPEG   FFmpeg 7.1.1 essentials (gyan.dev) dir holding bin/ and LICENSE
 #   BFBB_EMITS    same directory as patcher build --emits (default tmp)
 set -euo pipefail
@@ -20,8 +20,12 @@ if [[ $# -gt 1 || "${1-$VER}" != "$VER" ]]; then
     echo "release: expected DELUXE $VER" >&2
     exit 2
 fi
-VENDOR="${BFBB_VENDOR:-../BFBB-DELUXE-vendor}"   # the repo's sibling
-FFMPEG="${BFBB_FFMPEG:-/c/ProgramData/chocolatey/lib/ffmpeg/tools/ffmpeg}"
+VENDOR="$(cygpath -am -- "${BFBB_VENDOR:-../BFBB-DELUXE-vendor}")"
+if [[ -f "$VENDOR/IndustrialPark.sln" ]]; then
+    VENDOR="${VENDOR%/*}"
+fi
+FFMPEG="$(cygpath -am -- "${BFBB_FFMPEG:-/c/ProgramData/chocolatey/lib/ffmpeg/tools/ffmpeg}")"
+export BFBB_VENDOR="$VENDOR" BFBB_FFMPEG="$FFMPEG"
 NAME="SalustLab-BFBB-DELUXE-Xbox-Patcher"
 BASE="SalustLab-BFBB-DELUXE-Xbox-$VER"
 

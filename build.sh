@@ -6,13 +6,13 @@
 # against the net48 reference assemblies. Source lists are generated from the
 # pinned vendor checkout - nothing here is hand-maintained, so nothing rots.
 #
-#   BFBB_VENDOR   vendor checkout root   (default below)
+#   BFBB_VENDOR   vendor root containing IndustrialPark/ or the checkout itself
 #   BFBB_CSC      csc.exe               (default below)
 #   BFBB_REFASM   net48 reference asms  (default below)
 #
 # The vendor tree is third-party GPL-3.0 code and stays outside this repository.
 # What the repository keeps is patches/*.patch (industrialpark-headless.patch,
-# industrialpark-xbox-fields.patch) and the pin:
+# industrialpark-short-boulders.patch, industrialpark-xbox-fields.patch) and the pin:
 #
 #   repo       https://github.com/igorseabra4/IndustrialPark
 #   commit     ac789ea84f6f403f22bb379e809d7292bd60ac65   (tag v2026.03.06)
@@ -25,9 +25,13 @@ set -euo pipefail
 
 # Windows-style path (pwd -W): csc is a Windows program and would read /e/... as E:\e\...
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -W)"
-VENDOR="${BFBB_VENDOR:-${REPO%/*}/BFBB-DELUXE-vendor/IndustrialPark}"   # the repo's sibling
-CSC="${BFBB_CSC:-C:/Program Files/dotnet/sdk/10.0.301/Roslyn/bincore/csc.exe}"
-REFASM="${BFBB_REFASM:-C:/Program Files (x86)/Reference Assemblies/Microsoft/Framework/.NETFramework/v4.8}"
+# Native absolute paths also work inside csc response files and -lib: arguments.
+VENDOR="$(cygpath -am -- "${BFBB_VENDOR:-${REPO%/*}/BFBB-DELUXE-vendor}")"
+if [[ ! -f "$VENDOR/IndustrialPark.sln" ]]; then
+    VENDOR="$VENDOR/IndustrialPark"
+fi
+CSC="$(cygpath -am -- "${BFBB_CSC:-C:/Program Files/dotnet/sdk/10.0.301/Roslyn/bincore/csc.exe}")"
+REFASM="$(cygpath -am -- "${BFBB_REFASM:-C:/Program Files (x86)/Reference Assemblies/Microsoft/Framework/.NETFramework/v4.8}")"
 OUT="$REPO/build"
 OBJ="$OUT/obj"
 
@@ -52,6 +56,7 @@ pin "$VENDOR/RenderWareFile" 7df8dee1a27ede0cf9164245214d7c9c3afbf99a
 # Applied to the vendor tree, which is expected to be dirty afterwards, in name order:
 #   industrialpark-headless.patch     - no dialogs (MessageBox, ChooseGame, ChoosePlatform),
 #                                       no MainForm (Phase 1)
+#   industrialpark-short-boulders.patch - round-trip short BOUL records without adding fields
 #   industrialpark-xbox-fields.patch  - fields IP wrote in the wrong byte order for Xbox,
 #                                       each measured against the retail twin (FORMAT.md F35-F36),
 #                                       and payload shapes IP could not round-trip (F66)

@@ -28,18 +28,21 @@ import subprocess
 import sys
 import time
 from collections import Counter, defaultdict
+from pathlib import Path
 
 # ---------------------------------------------------------------- constants
 
-GAME_ROOT = r"E:\Downloads\Nickelodeon SpongeBob SquarePants - Battle for Bikini Bottom (USA)"
+GAME_ROOT = (os.getenv("BFBB_GAME_ROOT") or
+             r"E:\Downloads\Nickelodeon SpongeBob SquarePants - Battle for Bikini Bottom (USA)")
 WORKDIR = os.path.dirname(os.path.abspath(__file__))   # the repo: out/, tmp/, build/ live here
 DELUXE_VERSION = "1.2.3"
 MOD_FOLDER = f"Battle for Bikini Bottom DELUXE [{DELUXE_VERSION}]"
-MOD_ROOT = os.path.join(WORKDIR, "release", MOD_FOLDER, "files")
+MOD_ROOT = os.getenv("BFBB_MOD_ROOT") or os.path.join(WORKDIR, "release", MOD_FOLDER, "files")
 LEDGER = os.path.join(WORKDIR, "ledger.jsonl")
 # F75: the retail GameCube disc the mod lies over (GQPE78 rev 0), read-only - the proof that
 # a mod asset is still the GameCube original.
-GC_ISO = (r"E:\Downloads\GAMECUBE Nickelodeon SpongeBob SquarePants in - Battle for Bikini Bottom "
+GC_ISO = (os.getenv("BFBB_GC_ISO") or
+          r"E:\Downloads\GAMECUBE Nickelodeon SpongeBob SquarePants in - Battle for Bikini Bottom "
           r"(USA)\Nickelodeon SpongeBob SquarePants in - Battle for Bikini Bottom (USA).iso")
 
 # Phase 1 (convert). Output and the driver live under WORKDIR, never under GAME_ROOT:
@@ -6666,6 +6669,10 @@ def selftest_deluxe_123():
 
 def selftest():
     """PLAN Phase 0: reproduces facts F10/F11 of this session. Failure = parser broke."""
+    assert paths_overlap(OUTDIR, OUTDIR)
+    assert paths_overlap(OUTDIR, os.path.join(OUTDIR, "files"))
+    assert paths_overlap(os.path.join(OUTDIR, "boot.HIP"), OUTDIR)
+    assert not paths_overlap(OUTDIR, OUTDIR + "-source")
     checks = [
         (os.path.join(GAME_ROOT, "hb", "hb00.HIP"), 21),
         (os.path.join(GAME_ROOT, "gl", "gl01.HIP"), 1873),
@@ -9249,6 +9256,11 @@ def safe_console():
             pass
 
 
+def paths_overlap(a, b):
+    a, b = Path(a).resolve(), Path(b).resolve()
+    return a == b or a in b.parents or b in a.parents
+
+
 def main():
     safe_console()
     ap = argparse.ArgumentParser(prog="hport", description=__doc__,
@@ -9316,6 +9328,16 @@ def main():
 
     if args.selftest:
         return selftest()
+
+    # A relocated input may now be inside a directory we replace, or contain it.
+    outputs = {"scan": (LEDGER, LEDGER + ".tmp"), "convert": (OUTDIR, CONVERT_LOG),
+               "package": (PACKAGE_DIR, PACKAGE_DIR + ".new")}
+    extra = [getattr(args, flag) for flag in takes.get(args.verb, "").split()
+             if flag in ("emit", "tsv") and getattr(args, flag)]
+    for dest in (*outputs.get(args.verb, ()), *extra):
+        for src in (GAME_ROOT, MOD_ROOT, GC_ISO):
+            if paths_overlap(dest, src):
+                ap.error(f"output {dest} overlaps input {src}")
 
     try:
         recs = load_ledger()
