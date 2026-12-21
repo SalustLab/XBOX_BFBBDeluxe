@@ -10,7 +10,12 @@
 </p>
 
 <p align="center">
-  <kbd>DELUXE 1.2.3</kbd> &nbsp; <kbd>Xbox USA</kbd> &nbsp; <kbd>Windows x64 patcher</kbd> &nbsp; <kbd>GPL-3.0</kbd>
+  <a href="CHANGELOG.md"><img src="docs/badges/deluxe.svg" alt="DELUXE: 1.2.3"></a>
+  <a href="#playing-the-game"><img src="docs/badges/platform.svg" alt="platform: original Xbox"></a>
+  <a href="#requirements"><img src="docs/badges/region.svg" alt="region: USA"></a>
+  <a href="#installation"><img src="docs/badges/patcher.svg" alt="patcher: Windows x64"></a>
+  <img src="docs/badges/game-files.svg" alt="game files: none included">
+  <a href="#legal"><img src="docs/badges/licence.svg" alt="licence: GPL-3.0"></a>
 </p>
 
 <p align="center">

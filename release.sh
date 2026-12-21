@@ -69,9 +69,10 @@ python -m PyInstaller --onefile --console --noupx --name "$NAME" \
     "$ROOT/patcher/salustlab_patcher.py"
 
 # Keep the ZIP usable offline and when the source repository is private.
-mkdir -p "$OUT/cover_art"
+mkdir -p "$OUT/cover_art" "$OUT/docs/badges"
 cp README.md CHANGELOG.md FORMAT.md "$OUT/"
 cp cover_art/cover_xbox.png "$OUT/cover_art/"
+cp docs/badges/{deluxe,platform,region,patcher,game-files,licence}.svg "$OUT/docs/badges/"
 sed -E 's/\[([^]]+)\]\(NEXT_PHASE\.md[^)]*\)/\1 in the source tree/g' DEVELOPMENT.md > "$OUT/DEVELOPMENT.md"
 cp LICENSE "$OUT/licenses/SalustLab-patcher-GPL-3.0.txt"
 cp "$VENDOR/xdvdfs/LICENSE" "$OUT/licenses/xdvdfs-MIT.txt"
