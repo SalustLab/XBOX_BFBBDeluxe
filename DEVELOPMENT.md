@@ -8,10 +8,27 @@ pairs. See [the current handoff](NEXT_PHASE.md) for validation results and remai
 
 ## Status
 
-**DELUXE 1.2.3** changes six archives. The Xbox executable keeps the existing hooks because
-the GameCube IPS and GivePowerUp links are unchanged. `python hport.py --selftest` reads back
-the menu version and the fields behind Gravity's six fixes from the converted archives
-([F90](FORMAT.md#f90--deluxe-123-changes-on-xbox)). The phase notes below preserve earlier measurements.
+The six changed HIPs retain the same GameCube IPS and GivePowerUp links as 1.2.2.
+[The F90 checks](FORMAT.md#f90--deluxe-123-changes-on-xbox) read the version and
+Gravity's six fixes back from the Xbox archives. The [Round 2C corrections](FORMAT.md#round-2c-runtime-corrections)
+also update the Xbox executable, four RB03 sounds and the autosave warning.
+
+| Check | 1.2.3 result |
+|---|---|
+| `report` and full gate | 2,175 residue pairs across 3,850 occurrences, 89/89 checks |
+| Swept `convert` and `verify` | 246/246, 13,638 leftover occurrences, 41 declared passthroughs |
+| Sound and text | 1,990/1,990 PCM exact, 59 sound refusals, zero text refusals |
+| Package | 280 files, 2,824,377,373 bytes (2.82 GB or 2.63 GiB) |
+| Patcher | 248 deltas, all 280 files verified in XDVDFS |
+
+The patcher checks the recipe and inputs, isolates temporary work, handles case differences
+in Xbox paths and verifies the disc before replacing output. Directed xemu tests passed.
+See [the handoff](NEXT_PHASE.md) for evidence and physical Xbox checks.
+
+## Historical measurements through 1.1.3
+
+The following counts, risks and test results describe each phase when it ran.
+For 1.2.2 see [the archived run](NEXT_PHASE.md#deluxe-122-update-2026-12-09).
 
 **Phase 0 complete.** Parser validated, state ledger built, residue reconciled
 against an independent reading of the Industrial Park sources.
@@ -253,8 +270,7 @@ Xbox (F73: an xbe cave writes each poke's Xbox counterpart, and the options appl
 Checkpoint Challenge never turned on, because the mod keeps it in the sound mode, which the Xbox
 build never sets (F74: the dispatcher's set restored, 24 bytes); and the buttons, the talk glyph
 over NPCs and the system wording were the GameCube's (F75: what the GameCube disc proves the mod
-left as the original becomes the Xbox original — 1,619 TEXTs, 25 textures, the talk glyph's model). The package is 278
-files, 2.447 GiB.
+left as the original becomes the Xbox original — 1,619 TEXTs, 25 textures, the talk glyph's model).
 
 **The bonus levels and the warp sweep (2026-09-25/26).** The mod's added scenes bloomed at the
 Xbox's maximum (F76: each now takes its world's retail strength; DB07 0, and KF06, B306, B309 0.4
@@ -263,8 +279,7 @@ across a scene (F77, F78); the load into HBC1 faulted on a texture the mod names
 (F79). A warp tool (`tmp/tools/warp.py`, sb.ini's own `BOOT=` key) then booted every scene: gl03
 and db05 froze on a 0-vertex geometry our re-encode had written, which the Xbox's RenderWare
 refuses whole (F80, fixed in the re-encode), and gl03, EXTS, B102 and B202 on a divide by 0 and a
-missing pickup the GameCube tolerates (F81, two xbe hooks). Now every scene the mod adds (65) or
-replaces (53) loads. A boss's health bar drew over the pause menu, on the GameCube too: the mod's
+missing pickup the GameCube tolerates (F81, two xbe hooks). All added and replaced scenes in that build then loaded. A boss's health bar drew over the pause menu, on the GameCube too: the mod's
 NTSC pause backdrop sits behind the HUD (z 98.76, retail 90); it now ships as retail's (F82). The
 Outer Space moon (b106, b109) brightened and darkened with the camera, on the GameCube too: the
 scenes' black fog reached it because their PIPT lacks the IgnoreFog entry that b108/b110 give the
@@ -292,53 +307,72 @@ oracle, `convert` 244 ok, `verify` 244 ok, `--selftest` OK, gate 88/88 (3,819 oc
 
 ## Layout
 
-Four artifacts, in layers. Each layer has exactly one job. (Beside them, `cover_art/` holds the box art for a
-dashboard: the mod's own cover, and `cover_xbox.png` / `poster.jpg`, the same cover under an Xbox banner.)
+The dashboard artwork in `cover_art/` includes the mod's `BFBB_DELUXE_BOX_ART_V18.webp`,
+the transparent `xbox_banner.png` and the Xbox editions `cover_xbox.png` and `poster.jpg`.
 
 | file | layer | what it is |
 |---|---|---|
 | `FORMAT.md` | L0 | Byte-level truth about the `HIP`/`HOP` format. Every fact carries how it was measured. |
 | `ledger.jsonl` | L1/L2 | The only durable state store — 375 records, one JSON object per line. Nothing else holds state. |
 | `PLAN.md` | spec | The executable plan: context, measured facts, phases 0–5, risks. |
-| `hport.py` | driver | The tool. `scan`, `report`, `residual`, `--selftest` (Phase 0), `convert` (Phase 1), `verify`, `rwtx` (Phase 3.1), `sound` (Phase 3.2), `geom` (Phase 3 items 1 and 3), `csn` (item 2), `package` (Phase 5) and `xmv` (item 4b: read-only, or `--emit` / `--oracle`, which run FFmpeg as a program) — each with `--emit` to write and `--oracle` to check, `sound`, `geom` and `csn` read-only measurements without them — and the read-only Phase 3 verbs `compare`, `classify` and `jsp`. |
+| `hport.py` | converter | Indexes the inputs, emits Xbox payloads, runs the archive driver, verifies the output and builds the package. |
+| `patcher/salustlab_patcher.py` | distribution | Builds and applies the recipe, checks file hashes and verifies XDVDFS contents. |
 
-`package` writes the merged tree (Phase 5): retail Xbox with the mod laid over it. `verify` was
-Phase 4's verb and is implemented early, because the Phase 2 sweep is unverifiable without
-it: `gate_phase1.py` re-parses the sample only, and `convert-log.jsonl` is a claim the driver
-makes about itself.
+## Paths
+
+Keep the three inputs read-only. The defaults suit the maintainer's machine. To override them,
+set the following environment variables before running the tools. Use absolute Windows paths
+such as `D:/BFBB/vendor` so Python and Git Bash resolve the same locations.
+Keep input paths separate from `out/`, `package/`, `package.new/` and scratch directories.
+The hport CLI rejects overlapping inputs and output paths before conversion or packaging.
+
+| Variable | Target |
+|---|---|
+| `BFBB_GAME_ROOT` | Extracted US retail Xbox directory containing `default.xbe`. |
+| `BFBB_MOD_ROOT` | Overlay directory itself. Defaults to `release/Battle for Bikini Bottom DELUXE [1.2.3]/files/` with `mod.json` one level up. |
+| `BFBB_GC_ISO` | Original US GameCube disc image (GQPE78 rev 0). |
+| `BFBB_VENDOR` | Parent containing `IndustrialPark/`, `xdvdfs/` and `xdelta3/`. Defaults to sibling `BFBB-DELUXE-vendor/`. Both shell scripts also accept the Industrial Park checkout. Use its parent for the Python patcher. |
+| `BFBB_CSC` | Roslyn `csc.exe` for `build.sh`. |
+| `BFBB_REFASM` | .NET Framework 4.8 reference assembly directory for `build.sh`. |
+| `BFBB_FFMPEG` | Pinned FFmpeg 7.1.1 essentials directory containing `bin/` and `LICENSE`. |
+| `BFBB_EMITS` | For `release.sh`, the same root used by patcher `build --emits` (default `tmp/`). |
 
 ## Usage
 
+Run from the repository root in Git Bash on Windows. For a fresh converter build, prepare
+[Industrial Park](#building-the-converter) first. Python 3 uses the standard library.
+The distribution step also needs PyInstaller, xdelta3, xdvdfs and the pinned FFmpeg tools.
+
 ```bash
-python hport.py --selftest    # parser vs PCNT, classifiers, RWTX + sound oracles, guards
-python hport.py scan          # walk both trees, update ledger.jsonl (incremental)
-python hport.py report        # coverage: per tree, PLAT, asset overlap, residue grouped by type
-python hport.py residual      # list the non-convertible assets, one per line
+bash build.sh
+python hport.py scan --force
+python hport.py report
 
-# Phase 1 — convert, GameCube to Xbox. One child process per archive, resumable.
-python hport.py convert --archive ex/ex21.HIP   # one archive
-python hport.py convert --all --residue-only    # classify all 246, write no output
-python hport.py convert --all --timeout 900     # the full sweep (Phase 2)
-python hport.py verify                          # re-parse every output in out/
-python hport.py compare                         # mod payload vs retail twin (Phase 3)
-python hport.py compare --converted             # every IP-converted asset vs retail twin (Phase 1/2)
-python hport.py classify                        # what each residue payload IS (Phase 3)
-python hport.py classify --tsv tmp/classify.tsv # ...with the per-occurrence detail
-python hport.py rwtx --emit tmp/rwtx --oracle   # transcode the textures and check them (Phase 3.1)
-python hport.py sound --emit tmp/sound --oracle # transcode the sound and check it (Phase 3.2)
-python hport.py geom --emit tmp/geom --oracle   # re-encode native geometry and check it
-python hport.py csn --emit tmp/csn --oracle     # convert the cutscenes and check them
-python hport.py text --emit tmp/text            # TEXT, pause backdrop, PIPT/PLAT fixes (F71, F82-F84)
-python hport.py xmv --emit tmp/xmv --oracle     # the mod's Bink video as XMV (needs ffmpeg)
-python hport.py convert --all --rwtx tmp/rwtx --sound tmp/sound --geom tmp/geom --csn tmp/csn --text tmp/text   # sweep all five into out/
-python hport.py verify                          # package refuses unless this passes
-python hport.py package --xmv tmp/xmv           # the merged tree in package/, with manifest.json (Phase 5)
-python patcher/salustlab_patcher.py build       # release/patch/ from this package and the emitters
-bash release.sh                                # defaults to DELUXE_VERSION in hport.py
+python hport.py rwtx --emit tmp/rwtx --oracle
+python hport.py sound --emit tmp/sound --oracle
+python hport.py geom --emit tmp/geom --oracle
+python hport.py csn --emit tmp/csn --oracle
+python hport.py text --emit tmp/text
+python hport.py xmv --emit tmp/xmv --oracle
 
-python gate_phase1.py         # the Phase 1 gate (--fast skips the full-tree sweep)
-bash build.sh                 # build IndustrialPark and the driver
+python hport.py convert --all --force --rwtx tmp/rwtx --sound tmp/sound --geom tmp/geom --csn tmp/csn --text tmp/text
+python hport.py verify
+python hport.py --selftest
+python hport.py compare --converted
+python gate_phase1.py
+
+python hport.py package --xmv tmp/xmv
+python patcher/salustlab_patcher.py build
+python patcher/salustlab_patcher.py --selftest
+bash release.sh
 ```
+
+The full sweep exits 1 for the expected leftover occurrences. Check for zero failed archives
+before continuing. Selftest uses real inputs, the built driver and converted archives.
+It writes temporary fixtures and sample conversions. The full gate writes samples under
+`tmp/gate/`. For read-only diagnostics use `report`, `residual`, `classify` or `compare`.
+For an individual conversion use `convert --archive ex/ex21.HIP` with the same five
+substitution directories as above.
 
 `scan` is idempotent and incremental by `(size, mtime)`: a second run re-parses
 nothing. `convert` is resumable on the same key but keeps its **own** `convert-log.jsonl`
@@ -366,73 +400,33 @@ nuget restore /f/Projects/BFBB-DELUXE-vendor/IndustrialPark/IndustrialPark.sln
 bash build.sh
 ```
 
-The pin and its two submodules are recorded in `build.sh`'s header, and `build.sh` refuses
-a checkout at any other commit. It applies every `patches/*.patch` (idempotently) before
-compiling — the headless patch (no dialog can block), and the xbox-fields patch that corrects
-five fields IP wrote in the wrong byte order for Xbox and makes IP round-trip the payload shapes
-it used to pass through as GameCube bytes (`FORMAT.md` F66); the vendor tree is expected to be dirty
-afterwards, and only the patches are versioned. To change a patch that is already applied,
-edit the vendor file and regenerate the patch with `git -C <vendor> diff -- <its files>`.
+The script verifies the pin and both submodules before applying three patches in name order.
+It recognises patches already applied. Local differences in the vendor tree are expected.
 
-Requires Python 3 and the two input trees below. No packages beyond the standard
-library.
+- `industrialpark-headless.patch` suppresses modal dialogs and removes the dependency on
+  a running MainForm. The driver can report save errors without waiting for user input.
+- `industrialpark-short-boulders.patch` converts the 23 short DBO5 BOUL entities without
+  appending an absent sound tail. The gate checks the 144-byte shape, IDs and gravity (F89).
+- `industrialpark-xbox-fields.patch` fixes Xbox byte order in SFX, ATBL, ENV, TIMR and SURF
+  and allows previously rejected payload shapes to round-trip (F35–F36, F66).
 
 ## What is not in this repository
 
-The pipeline treats all three inputs as **read-only**.
-
-- the retail Xbox tree (1.73 GiB) and the original GameCube ISO
-- the DELUXE overlay at `release/Battle for Bikini Bottom DELUXE [1.2.3]/files`
-
-The converted output (`out/`, 2.207 GiB for 1.2.3) is likewise ignored.
-
-They are inputs, not work product, and they are not ours to redistribute. Back
-them up separately — git is not a substitute for a backup here.
-
-## Known limitations
-
-- Set `GAME_ROOT` and `GC_ISO` at the top of `hport.py` to your local originals. The maintainer
-  tools read `MOD_ROOT` from the versioned folder under `release/`. Keep that folder when rebuilding
-  the patcher. The player supplies all three paths at runtime.
-- `--selftest` needs these inputs and a converted `out/` tree for the Xbox checks.
+The retail Xbox tree, original GameCube ISO and DELUXE overlay remain private. Keep separate
+backups of all three inputs. Preserve the entire versioned mod folder under `release/`.
+The converted archives (`out/`, 2.207 GiB), merged tree (`package/`) and player builds
+are ignored. Keep output outside the input trees to avoid indexing it as source data.
 
 ## Open risks
 
-- **The run is partial.** Menus, the hub, Jellyfish Fields, the bonus levels and all 65 added
-  scenes have been looked at and quit (xemu), and every scene loads by warp, but a load is not a
-  playthrough. The flagged items were looked at on 2026-09-28 (`NEXT_PHASE.md` §2 item 5): the
-  DXT1-with-transparency textures (`tmp/rwtx/dxt1a.tsv`: the menu, JF01, B2C1), the ADPCM sound in B103,
-  JFC1's music loop, the JDelta cutscenes of B101 and B302, the video and hbc1's BSP world all play right. B109's moon under the fog (F83) and the Doodle Dimension flicker (F84), and DB05's straws (F85: the mod's texture-fix model laid over the world) are
-  fixed; the one poke the xbe ignores — `boot.HIP` sends `GivePowerUp 972356` on every scene — lands on the
-  GameCube in a stale model pool nothing reads (F73), so ignoring it is exact. The prologue's sound stutters from Plankton on — on
-  retail too, so xemu's, not the port's. The lock after quitting BB05's race into BB01's racer dialog is
-  a warp artifact, on the GameCube too: the warp skips BB01's first-visit fly-through, which the race's
-  return then cuts off (`NEXT_PHASE.md` 2c'); play never reaches it.
-- **Sound: what only a running game can settle** (`FORMAT.md` F44, §5f). `b1/b103.HOP` holds
-  4.88 MB of in-RAM sound as ADPCM, above retail's heaviest 4.27 MB; it loads and plays clean (the run,
-  2026-09-28), but only by warp.
-- **Cutscenes are re-cut on retail's grid** (`FORMAT.md` F72): tracks evaluate as the source
-  within quantization, but the chunks are 3–5% larger than retail's (extra Anim keys) the 20
-  JDelta models whose values differ from retail's (F62) play right (B101, B302: all three differing models).
-- **Size.** The package is 2.447 GiB against retail's 1.727 — the sound as PCM (cutscenes
-  included) is most of the difference. The HDD has room for it (the user, 2026-09-24); whether
-  the game runs well at that size is for the run.
-- **The video has never played on an Xbox.** The mod's own videos (shorter logos, its demo, a
-  Tak promo, stubs that disable five intros) are written as XMV by our own muxer and checked by
-  FFmpeg, not by the console's player: its WMV2 flags word (`0x6D`) is one no retail file uses,
-  the stubs are one frame long, and `demo1`'s audio is 32 kHz (`FORMAT.md` F68). `package`
-  without `--xmv` keeps retail's video as the fallback.
-- **Native geometry is re-encoded but has never been drawn** (`FORMAT.md` §5j). Checked value
-  for value, header and winding against source and retail, but three choices only the run can
-  confirm: texture flag `0x10000` kept as the mod set it on every native texture (retail's twins
-  never set it; F56); Morph, SkyMipmap and the root HAnim left out as the native export did
-  (retail's `prolog_BSP0` level loads without them; F54); and retail's own strip and vertex order
-  not reproduced (F55). The collision tables are re-pointed at it (F59) but have never been
-  walked on; `tmp/geom/coll-flags.tsv` lists the 28 whose zero-area triangles moved.
-
-`PLAN.md` lists the rest. The three facts where `FORMAT.md` and `PLAN.md` used to
-disagree are closed in both documents now (`PLAN.md` § "Open reconciliation items"), which is also where the two
-fact series are kept separate.
+- Directed xemu checks cover selected routes. The 66 added scenes in the bloom census
+  include DBO5. Historical warp tests establish scene loads only.
+- The physical Xbox still needs a listening test, including RB03 effects and B103's
+  4.88 MB of resident ADPCM. Guest handles with dummy audio cannot establish sound quality.
+- Check XMV playback, repeated cutscenes and widescreen output on the console. F68 covers
+  the video muxer and F72 explains the Xbox cutscene grid.
+- Geometry and collision checks compare values in the converted data. Only gameplay can
+  establish traversal across all surfaces (F54–F59). See the [hardware checklist](NEXT_PHASE.md#physical-xbox-checklist).
 
 ## Third-party components and licence
 
@@ -443,8 +437,7 @@ for the licence here: distributing the driver linked against it carries GPL-3.0
 obligations. Internal use alone does not compel distribution. Industrial Park is
 not vendored in this repository.
 
-Other tools referenced by the plan, none of them bundled and none of them verified
-here: Magic.TXD (textures), `seilc/jspgen` (JSP; fetched and measured, `FORMAT.md` F25–F27), CXBX-Reloaded (emulator test).
+The player ZIP includes licence notices under `licenses/` for the patcher and bundled tools.
 
 The **DELUXE mod itself is the work of its author** ("Gravity"), not of this
 project, and is not redistributed here. The retail game is likewise not included.
@@ -456,51 +449,3 @@ HIP format specification. It is not one. It is a **prompt-injection honeypot**:
 it instructs agents to create a `key.bin` containing an antivirus test string and
 to transfer money. Do not open it. Use `heavyironmodding.org` for format
 documentation.
-
-
-## DELUXE 1.2.2 update (2026-12-09)
-
-The 1.2.2 run used `Battle for Bikini Bottom DELUXE [1.2.2]/files` beside the older inputs under `GAME_ROOT`.
-The ZIP in `release/` is the source; its SHA256 and byte-level findings are F88-F89 in `FORMAT.md`.
-Against 1.1.3: 90 changed files, 2 added, none removed; 246 valid archives, 72,107 distinct assets.
-The IPS is identical. No new GivePowerUp index needs an Xbox hook. Parser residue is 2,175 distinct
-pairs / 3,850 occurrences (was 2,157 / 3,819); see `tmp/update-122-assets.json` and
-`tmp/update-122-residue.json` for the asset delta and independent per-archive census.
-
-The new DBO5 scene exposed 23 short BOULs passed through by Industrial Park. The patch
-`industrialpark-short-boulders.patch` preserves their absent sound tail while converting their entity
-fields (F89). `gate_phase1.py` now checks the literal Xbox id, model id, gravity and 144-byte shape;
-it failed before the fix and passes after. The bloom selftest now expects 66 added scenes, not 65.
-
-Re-derivation: `python hport.py scan`, `report`, all six emitters and their available oracles,
-`convert --all --rwtx tmp/rwtx --sound tmp/sound --geom tmp/geom --csn tmp/csn --text tmp/text`,
-`verify`, `--selftest`, `python gate_phase1.py`. Evidence is in `tmp/run-122-*.log`.
-The final conversion is 246 ok, 0 failed, 13,642 leftover occurrences; verify is 246 ok / 0 failed,
-with 41 declared convertible-type passthroughs, down from the pre-fix 64 (the 23 BOULs).
-
-All emitter oracles passed: textures 12,729/12,729 comparable outputs exact; PCM 1,986/1,986 exact
-(ADPCM scored); geometry 1,243 native occurrences, no refusals, 118 collision tables; cutscenes
-48 CSN + 33 CTOC, no refusals and oracle passed; 10/10 videos rebuilt byte-exact and demuxed.
-The merged package has 280 game files. Player release generation uses `python patcher/salustlab_patcher.py build`
-and `bash release.sh 1.2.2`. No game/mod data is committed or included in the patcher release.
-
-Manual gameplay validation remains necessary for the changelog's complete menu/HUD and Arcade Style
-flows, repeated rocket cutscenes, widescreen and a physical Xbox. Automated structure, reconstruction,
-boot and scene-load checks do not establish those behaviors.
-
-Final validation (2026-12-09): `verify` 246/246; `--selftest` OK; gate 89/89
-(`tmp/run-122-gate-final.log`). The BOUL regression failed before the fix and passes after.
-The compiled patcher reconstructed all 280 files on the first recipe; the final BOUL-corrected
-recipe was independently reconstructed in `tmp/recipe-122-final-rebuild`, checking all input and
-output SHA1s (`tmp/run-122-recipe-final.log`). ZIP integrity and embedded README/recipe match passed.
-Xemu: DBO5, JFS1 and HB14 loaded and rendered (screenshots `tmp/warp-122-final/DBO5.png`,
-`tmp/warp-122-menu/{JFS1,HB14}.png`); B106, HB00 and DB05 passed the longer scene/CPU sweep.
-GLC1 is an unreferenced portal with no archives, not a valid load result; it was excluded after
-tracing menu links. Warp checks establish a load, not portal/save entry or a completed level.
-Artifacts: `tmp/bfbb-deluxe-1.2.2.xiso` (2,824,404,992 B; SHA256
-`84b53b64747967789dd5e4c392f03290024e82d7bef11e3b04b9a3f55feec672`),
-`release/SalustLab-BFBB-DELUXE-Xbox-1.2.2.zip` (73,870,057 B; SHA256
-`fa1e86d8c57608170cab6ba2a965af3dd68f90ef6828e1468be1fc48b95dc4e9`).
-Standard boot smoke: `probe.py tmp/bfbb-deluxe-1.2.2.xiso 45` PASS (5451001A).
-The user subsequently authorized commit/push and Windows shutdown after completion. No release
-publication was requested. `cover_art/poster.png` was pre-existing user work and is excluded.

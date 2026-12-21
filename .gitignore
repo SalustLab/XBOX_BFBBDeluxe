@@ -1,6 +1,6 @@
-# Inputs are never versioned: the retail Xbox tree (~3.2 GB) and the DELUXE mod's
-# `files/` overlay live as siblings of this repo, are read-only, and are not ours
-# to redistribute. Converted output (out/, ~1.4 GB) is ignored the same way.
+# Read-only inputs — retail Xbox tree and GameCube ISO outside the repository,
+# DELUXE overlay and mod.json under release/Battle for Bikini Bottom DELUXE [1.2.3]/.
+# Keep the entire input folder intact. Never distribute game or mod data.
 
 # Converted / packaged output
 /out/
@@ -9,7 +9,7 @@
 /package.new/
 /build/
 
-# Player release (patcher build output, pinned tools)
+# Local DELUXE input, player distribution and pinned tools
 /release/
 /patcher/bin/
 
@@ -19,7 +19,7 @@
 /convert-log.jsonl
 /tmp/
 
-# Engine archives and console blobs — opaque, hundreds of MB each
+# Engine archives and console blobs — local only
 *.HIP
 *.HOP
 *.xbe
@@ -35,5 +35,4 @@ __pycache__/
 *.log
 *.tmp
 
-# ledger.jsonl is deliberately NOT ignored — it is the durable state and the
-# whole reason this repository exists.
+# ledger.jsonl is deliberately NOT ignored — it is the durable state.

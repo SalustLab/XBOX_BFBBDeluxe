@@ -756,6 +756,49 @@ from the prior build in memory and compare SHA1 against its recipe. Of 246 conve
 as the source delta. See `tmp/run-123-release-checks.log` and `tmp/run-123-asset-check.log`.
 The patcher checks the full files including `PMOD`.
 
+### Round 2C runtime corrections
+
+These measurements amend F87, F40, F75 and F86 for 1.2.3 (`300d0eb`). The initial failures
+are in `tmp/round2b/results.json`. Evidence paths below are relative to `tmp/round2c/`.
+Run `python hport.py --selftest` for the executable and payload checks and
+`python hport.py verify` for the converted archives.
+
+**R1 · F87 — SNDI ownership.** GL03/EX03 and BC03/EX05 can share the first sound ID.
+The old lookup at `0x17358F` could therefore retain a bank after its archive unloaded.
+Empty SNDIs also counted as slots. The count reached 15 in DBC2. The 14 pointers start
+at `0x370548`, the next table at `0x370580`. The loader at `0x12260` returns the bank pointer
+to the packer. Its SNDI unload callback (`0x266990`) now points to `XBE_BANKDROP` at
+header offset `0xE80`. It matches that exact pointer, compacts the list, clears the last
+slot and resumes retail cleanup at `0x173273`. An absent pointer does nothing. Registration
+rejects empty banks and counts ≥14 before writing. `SizeOfHeaders` at file offset `0x108`
+is now `0xF10`. Across 33 loads the count peaked at eight with no active nulls or stale
+tail. A synthetic full table rejected another push unchanged (`r1/final.json`,
+`r1run/pressure.json`, selftest `xbe sound banks`).
+
+**R2 · F40 — four stock sounds.** In `rb/rb03.HOP`, `35AE9460` (gate), `2407BC86`
+(police line), `B837303F` (wrong choice) and `0A622090` (clam) lack GameCube SNDI rows
+even on disc. `rb03_stock_sounds` accepts only these IDs with matching names, unchanged
+GameCube sound bytes and a matching Xbox mono PCM row and length. It inserts the four
+Xbox rows before the streams, preserving all 94 old rows (76 resident and 22 streaming
+afterwards). Edited sounds stayed untouched in all four trials. Guest lookups and playback
+handles became non-zero with dummy audio. Listening remains pending. The JF03 chest uses
+`SUCCESS_SFX`. `CHEST_KILL_SFX` was left alone (`r2/provenance.json`, `r2/regression.log`,
+`r2/chest-provenance.json`, `r2run/verified.json`).
+
+**R3 · F75 — autosave.** The Xbox warning referenced an undefined `blacktext` include,
+leaving GameCube wording about a missing file. For the unchanged original at
+`mn/mnu4.HIP` TEXT `0x59A30053`, `platform_texts` now emits a self-contained Xbox warning
+about free blocks and saving from Options. The old archive failed the new check
+(`negative.log`). With zero free clusters autosave returned `0xFFFFFFFF` and displayed the
+warning. With space it returned 1 and hid the warning (`r3q/R3-{missing,room}.json`).
+
+**F86 — Start on HB00 options.** Start dispatched `0x47`, then a synthetic Select
+(`0x3F`) on the same UI, reversing the highlighted toggle. `XBE_START_HOOK` at header
+offset `0xAB8` suppresses only the second call in HB00 when the first link is Select →
+Increment (`0x3F` → `0x0B`). Eleven options match. Explicit A at `0x11669A` still selects.
+All four Floaty/Bowl combinations reached play unchanged (`f86run/m10-dispatch.json`,
+`f86/results.json`, selftest `xbe HB00`).
+
 ## 6. `.HIP` and `.HOP` are INDEPENDENT archives
 
 | # | fact | how it was measured |
