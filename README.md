@@ -15,7 +15,7 @@
   <a href="#requirements"><img src="docs/badges/region.svg" alt="region: USA"></a>
   <a href="#installation"><img src="docs/badges/patcher.svg" alt="patcher: Windows x64"></a>
   <img src="docs/badges/game-files.svg" alt="game files: none included">
-  <a href="#legal"><img src="docs/badges/licence.svg" alt="licence: GPL-3.0"></a>
+  <a href="#legal"><img src="docs/badges/license.svg" alt="license: GPL-3.0"></a>
 </p>
 
 <p align="center">
