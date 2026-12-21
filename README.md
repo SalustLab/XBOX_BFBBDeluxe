@@ -28,6 +28,10 @@ camera in SpongeBob's Pineapple.
 In **Heist Highway**, Hans should leave you alone in the passenger seat of a robot's car. The billboards
 now move in sync with the background, and one has moved slightly.
 
+On Xbox, repeated level changes now release sound banks correctly, and four missing sound
+effects are back in Rock Bottom. The autosave warning explains when the drive is full.
+Pressing Start now leaves the highlighted game option as you set it.
+
 ## What you need
 
 The patcher contains **no game data and no mod data**. You bring three things you already own:
@@ -42,12 +46,12 @@ Why the GameCube disc? Some of DELUXE's assets are the original GameCube ones, u
 swaps in the Xbox originals instead (button prompts, system text and so on). If yours is
 `.rvz`/`.gcz`/`.ciso`, Dolphin can convert it back: right-click the game → *Convert File…* → ISO.
 
-You'll also need **Windows 10/11 (64-bit)** and about **10 GB free** while it works. That space is
-temporary; the final game is 2.5 GB.
+You'll also need **Windows 10/11 (64-bit)** and about **11 GB free** while the patcher runs.
+The finished game takes up **2.82 GB (2.63 GiB)**. Allow the same again if you keep the XISO too.
 
 ## How to patch
 
-1. Download the latest release and unzip it anywhere.
+1. Extract the entire 1.2.3 release ZIP. Keep the `patch` folder beside the executable.
 2. Double-click **`SalustLab-BFBB-DELUXE-Xbox-Patcher.exe`**.
 3. It asks for the three inputs. Drag each file or folder into the window and press Enter.
 4. Choose an output folder, and whether you also want an XISO image.
@@ -56,9 +60,10 @@ temporary; the final game is 2.5 GB.
 When it finishes, every single output file has been checked against the release's checksums. If it
 says *Done*, you have exactly the same build I tested.
 
-Prefer the command line?
+From Command Prompt in the extracted folder, replace the example paths with your own.
+Choose a new output folder outside all three inputs.
 
-```
+```bat
 SalustLab-BFBB-DELUXE-Xbox-Patcher.exe --xbox "BFBB Xbox.iso" --deluxe "Battle for Bikini Bottom DELUXE [1.2.3]" ^
     --gc-iso "BFBB GameCube.iso" --out "BFBB DELUXE Xbox" --xiso
 ```
@@ -66,17 +71,20 @@ SalustLab-BFBB-DELUXE-Xbox-Patcher.exe --xbox "BFBB Xbox.iso" --deluxe "Battle f
 If something doesn't match (a different region, a different DELUXE version, a modded disc), the
 patcher stops and tells you exactly which file is the problem. It never touches your inputs.
 
+If only the XISO step failed, keep the finished folder. Run
+`SalustLab-BFBB-DELUXE-Xbox-Patcher.exe --out "BFBB DELUXE Xbox" --xiso-only`
+to check the folder and retry packing.
+
 ## Playing it
 
 - **Modded Xbox (HDD):** FTP the output folder to `E:\Games\` (or wherever your dashboard looks) and
-  launch `default.xbe`. The build is larger than retail (2.5 GB against 1.7 GB, mostly because of the
-  higher-quality sound), so a hard-drive install is the way to go.
+  launch `default.xbe`.
 - **xemu:** use the XISO (`--xiso`) and load it like any other disc.
 
 ## Known issues
 
-- **Testing** covers the Xbox data behind all six 1.2.3 fixes. A full playthrough and testing on a
-  physical Xbox are still pending for this version. If you find something broken, please open an
+- **Testing on a physical Xbox and a full playthrough are still pending.** We checked all six
+  1.2.3 fixes in targeted xemu tests. If you find something broken, please open an
   issue with the level and what you did.
 - **Videos** are encoded by my own XMV writer. If one looks or sounds off on your setup, I want to know.
 - **The prologue's sound stutters** on xemu from Plankton onwards. The retail Xbox game does the same
@@ -98,10 +106,18 @@ anything else.
 
 **Why is the bloom effect from the Xbox version missing?** Because it's terrible so I got rid of it.
 
-**Antivirus complains about the .exe.**
-It's a Python program packed with PyInstaller, a combination that some antivirus engines flag by habit. The full
-source is in this repository (`patcher/salustlab_patcher.py`), and you can run it with Python
-instead of the .exe if you prefer.
+**Can I run the patcher with Python?**
+Yes. Use the matching 1.2.3 source tree and the extracted release ZIP. In the source tree,
+put `xdelta3.exe`, `xdvdfs.exe`, `ffmpeg.exe` and `ffprobe.exe` in `patcher\bin\`.
+The patcher checks all four binaries against the hashes in `patch\recipe.json`.
+From the source root in Command Prompt, point `--patch` at the extracted folder containing
+`recipe.json` and `deltas\`. For example, with Python 3 on your PATH, run
+
+```bat
+python patcher\salustlab_patcher.py --patch "C:\Downloads\SalustLab-BFBB-DELUXE-Xbox-1.2.3\patch" ^
+    --xbox "C:\Games\BFBB Xbox" --deluxe "C:\Mods\Battle for Bikini Bottom DELUXE [1.2.3]" ^
+    --gc-iso "C:\Games\BFBB GameCube.iso" --out "C:\Games\BFBB DELUXE Xbox" --xiso
+```
 
 ## Credits
 
@@ -109,9 +125,9 @@ instead of the .exe if you prefer.
 - **Heavy Iron Studios** and **THQ**, for the original game.
 - **Industrial Park** by igorseabra4, the editor whose library does a big part of the container
   conversion.
-- **[Heavy Iron Modding](https://heavyironmodding.org)**, for years of documentation on the formats.
+- **Heavy Iron Modding**, for years of documentation on the formats.
 - Bundled tools: **xdelta3** (Apache-2.0), **xdvdfs** (MIT) and **FFmpeg** (LGPL/GPL). Their licences
-  ship in the release zip.
+  are in the release ZIP under `licenses/`.
 
 ## Legal
 
@@ -119,19 +135,14 @@ This project is not affiliated with or endorsed by Nickelodeon, THQ Nordic, Heav
 Microsoft, Nintendo or Gravity. It contains no copyrighted game or mod data. You need legally owned
 copies of both games and the mod to use it.
 
-The code in this repository is **GPL-3.0** (see `LICENSE`).
+The port and patcher code is licensed under **GPL-3.0**. See `LICENSE` in the source tree
+or `licenses/SalustLab-patcher-GPL-3.0.txt` in the release ZIP.
 
-## Building from source
+## Source and cover art
 
-Curious how it works, or want to rebuild the patch yourself? The whole conversion pipeline, every
-format finding and the reasoning behind each fix is in **[DEVELOPMENT.md](DEVELOPMENT.md)**, with the
-byte-level details in [FORMAT.md](FORMAT.md). To make a release:
-
-```bash
-python hport.py package --xmv tmp/xmv          # the finished build in package/
-python patcher/salustlab_patcher.py build      # patch/ = recipe.json + deltas
-bash release.sh                                # the .exe and the release zip
-```
+- [DEVELOPMENT.md](https://github.com/SalustLab/XBOX_BFBBDeluxe/blob/main/DEVELOPMENT.md) covers conversion and build instructions.
+- [FORMAT.md](https://github.com/SalustLab/XBOX_BFBBDeluxe/blob/main/FORMAT.md) documents the Xbox formats and fixes.
+- [cover_xbox.png](https://github.com/SalustLab/XBOX_BFBBDeluxe/blob/main/cover_art/cover_xbox.png) is the dashboard cover.
 
 ---
 
