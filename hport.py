@@ -32,19 +32,20 @@ from pathlib import Path
 
 # ---------------------------------------------------------------- constants
 
-GAME_ROOT = (os.getenv("BFBB_GAME_ROOT") or
-             r"E:\Downloads\Nickelodeon SpongeBob SquarePants - Battle for Bikini Bottom (USA)")
 WORKDIR = os.path.dirname(os.path.abspath(__file__))   # the repo: out/, tmp/, build/ live here
+GAME_ROOT = os.getenv("BFBB_GAME_ROOT") or (
+    r"E:\Downloads\Nickelodeon SpongeBob SquarePants - Battle for Bikini Bottom (USA)"
+    if os.name == "nt" else os.path.expanduser("~/Games/BFBB Xbox"))
 DELUXE_VERSION = "1.2.3"
 MOD_FOLDER = f"Battle for Bikini Bottom DELUXE [{DELUXE_VERSION}]"
 MOD_ROOT = os.getenv("BFBB_MOD_ROOT") or os.path.join(WORKDIR, "release", MOD_FOLDER, "files")
 LEDGER = os.path.join(WORKDIR, "ledger.jsonl")
 # F75: the retail GameCube disc the mod lies over (GQPE78 rev 0), read-only - the proof that
 # a mod asset is still the GameCube original.
-GC_ISO = (os.getenv("BFBB_GC_ISO") or
+GC_ISO = os.getenv("BFBB_GC_ISO") or (
           r"E:\Downloads\GAMECUBE Nickelodeon SpongeBob SquarePants in - Battle for Bikini Bottom "
-          r"(USA)\Nickelodeon SpongeBob SquarePants in - Battle for Bikini Bottom (USA).iso")
-
+          r"(USA)\Nickelodeon SpongeBob SquarePants in - Battle for Bikini Bottom (USA).iso"
+          if os.name == "nt" else os.path.expanduser("~/Games/GQPE78.iso"))
 # Set by the patcher in each child, after checking the player's input hashes.
 PLAYER_F75 = None
 
@@ -52,7 +53,7 @@ PLAYER_F75 = None
 # walk_archives would otherwise index converted output as a third tree.
 OUTDIR = os.path.join(WORKDIR, "out")
 CONVERT_LOG = os.path.join(WORKDIR, "convert-log.jsonl")
-DRIVER = os.path.join(WORKDIR, "build", "bfbbconvert.exe")
+DRIVER = os.path.join(WORKDIR, "build", "bfbbconvert.exe" if os.name == "nt" else "bfbbconvert")
 
 # Directories under GAME_ROOT that do not belong to the game (never scan/package).
 NOT_GAME = {MOD_FOLDER, "Battle for Bikini Bottom DELUXE [1.2.2]", "Battle for Bikini Bottom DELUXE [1.1.3]",
@@ -6218,6 +6219,16 @@ def pinned_tool(name, path):
     return path
 
 
+def native_tool(name, path):
+    if os.name == "nt":
+        return pinned_tool(name, path)
+    if not path or not os.path.isfile(path) or not os.access(path, os.X_OK):
+        raise FileNotFoundError(f"Install {name} and add it to PATH")
+    # A native executable cannot match a PE hash. Check every generated
+    # source against the Windows recipe before using it, including all XMVs.
+    return os.path.abspath(path)
+
+
 def xmv_tool(name):
     """Use the bundled tools in a release. From source prefer a native binary over PATH shims."""
     exe = name + (".exe" if os.name == "nt" else "")
@@ -6226,13 +6237,16 @@ def xmv_tool(name):
     elif os.environ.get("BFBB_FFMPEG"):
         path = os.path.join(os.environ["BFBB_FFMPEG"], "bin", exe)
     else:
-        path = os.path.join(os.path.dirname(__file__), "patcher", "bin", exe)
+        root = os.path.dirname(__file__)
+        if not os.path.isfile(os.path.join(root, "salustlab_patcher.py")):
+            root = os.path.join(root, "patcher")
+        path = os.path.join(root, "bin", exe)
         if os.name == "nt" and not os.path.isfile(path):
             path = os.path.join(os.environ.get("ProgramData", r"C:\ProgramData"),
                                 "chocolatey", "lib", "ffmpeg", "tools", "ffmpeg", "bin", exe)
         if not os.path.isfile(path):
             path = shutil.which(name)
-    return pinned_tool(name, path)
+    return native_tool(name, path)
 
 
 def avi_video(buf):

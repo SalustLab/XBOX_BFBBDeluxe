@@ -62,26 +62,34 @@ class InputError(Exception):
 # ------------------------------------------------------------------ tools
 
 def tool(name):
-    """Use the same pinned binaries from the exe, source tree or release.sh vendor root."""
+    """Windows ships pinned binaries. POSIX uses native tools and verifies their results."""
     exe = name + (".exe" if os.name == "nt" else "")
     p = os.path.join(HERE, "bin", exe)
     try:
         if name in ("ffmpeg", "ffprobe"):
             return hport.xmv_tool(name)
-        if not FROZEN and not os.path.isfile(p):
-            vendor = os.environ.get("BFBB_VENDOR", os.path.join(HERE, "..", "..", "BFBB-DELUXE-vendor"))
-            p = os.path.join(vendor, name, "xdelta3-3.1.0-x86_64.exe" if name == "xdelta3" else exe)
-        return hport.pinned_tool(name, p if FROZEN or os.path.isfile(p) else shutil.which(name))
+        vendor = os.environ.get("BFBB_VENDOR")
+        if not vendor and os.name == "nt":
+            vendor = os.path.join(HERE, "..", "..", "BFBB-DELUXE-vendor")
+        if vendor and not FROZEN and not os.path.isfile(p):
+            if os.name == "nt" and name == "xdelta3":
+                exe = "xdelta3-3.1.0-x86_64.exe"
+            p = os.path.join(vendor, name, exe)
+        return hport.native_tool(name, p if FROZEN or os.path.isfile(p) else shutil.which(name))
     except (OSError, ValueError) as ex:
         raise InputError(str(ex)) from ex
 
 
-def sha1_file(path):
-    h = hashlib.sha1()
+def file_hash(path, algorithm):
+    h = hashlib.new(algorithm)
     with open(path, "rb") as fh:
         for chunk in iter(lambda: fh.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def sha1_file(path):
+    return file_hash(path, "sha1")
 
 
 @contextlib.contextmanager
@@ -107,7 +115,15 @@ def child_batch():
                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             children.append(p)
             if os.name == "nt" and not kernel.AssignProcessToJobObject(job, ctypes.c_void_p(int(p._handle))):
-                raise ctypes.WinError(ctypes.get_last_error())
+                error = ctypes.get_last_error()
+                # A short xdelta invocation can finish before assignment. Windows
+                # reports access denied in that case. Keep its actual exit status.
+                if error != 5:
+                    raise ctypes.WinError(error)
+                try:
+                    p.wait(timeout=0.1)
+                except subprocess.TimeoutExpired:
+                    raise ctypes.WinError(error) from None
             return p
 
     try:
@@ -157,9 +173,16 @@ def safe_rel(rel):
 
 def check_paths(inputs, outputs, *, temporary_root=False):
     """No writes under a source, or through an alias of another destination."""
-    seen = [os.path.normcase(os.path.realpath(p)) for p in inputs]
+    def canonical(p):
+        path = os.path.normcase(os.path.realpath(p))
+        if sys.platform == "darwin":  # default APFS aliases case and Unicode normalisation
+            import unicodedata
+            return unicodedata.normalize("NFD", path).casefold()
+        return path
+
+    seen = [canonical(p) for p in inputs]
     for path in outputs:
-        path = os.path.normcase(os.path.realpath(path))
+        path = canonical(path)
         for other in seen:
             try:
                 common = os.path.commonpath((path, other))
@@ -670,6 +693,86 @@ def verify_xiso(fh, files):
             raise InputError(f"packed image differs: {e['rel']}")
 
 
+def normalise_layout(image, folder, files):
+    """Replay the directory order of xdvdfs 0.8.3 on NTFS in the private image.
+
+    Native pack enumerates directories in host order. The reference inserted
+    names in ascending order into its AVL tree, then allocated in pre-order.
+    Keep the volume descriptor and use only files already checked on both sides.
+    """
+    sector = 2048
+    dirs = {}
+    sizes = {}
+    for entry in files:
+        path = tuple(entry["rel"].split("/"))
+        sizes[path] = entry["size"]
+        for i, name in enumerate(path):
+            dirs.setdefault(path[:i], set()).add(name)
+
+    tables = {}
+    for parent in sorted(dirs, reverse=True):
+        buf = bytearray()
+        records = []
+
+        def insert(names):
+            if not names:
+                return 0
+            # With sorted insertions the root moves at 3, 6, 12, 24, ... nodes.
+            n = len(names)
+            pivot = (1 << (n // 3).bit_length()) - 1
+            name = names[pivot]
+            path = parent + (name,)
+            length = (14 + len(name) + 3) & ~3
+            if len(buf) % sector + length > sector:
+                buf.extend(b"\xff" * (-len(buf) % sector))
+            offset = len(buf)
+            records.append((offset, path))
+            buf.extend(b"\xff" * length)
+            left = insert(names[:pivot])
+            right = insert(names[pivot + 1:])
+            struct.pack_into("<HHIIBB", buf, offset, left, right, 0, sizes[path],
+                             0x10 if path in dirs else 0x20, len(name))
+            buf[offset + 14:offset + 14 + len(name)] = name.encode("ascii")
+            return offset // 4
+
+        insert(sorted(dirs[parent], key=str.upper))
+        sizes[parent] = len(buf)  # the root reports the exact length
+        buf.extend(b"\xff" * (-len(buf) % sector))
+        if parent:
+            sizes[parent] = len(buf)
+        tables[parent] = buf, records
+
+    with open(image, "r+b") as fh:
+        fh.truncate(33 * sector)
+        fh.seek(32 * sector + len(XDVDFS_MAGIC))
+        fh.write(struct.pack("<II", 33, sizes[()]))
+        locations = {(): 33}
+        cursor = 33 + len(tables[()][0]) // sector
+        for parent in sorted(tables):
+            buf, records = tables[parent]
+            for offset, path in records:
+                struct.pack_into("<I", buf, offset + 4, cursor)
+                if path in dirs:
+                    locations[path] = cursor
+                else:
+                    fh.seek(cursor * sector)
+                    with open(os.path.join(folder, *path), "rb") as src:
+                        shutil.copyfileobj(src, fh, 1 << 20)
+                cursor += max(1, (sizes[path] + sector - 1) // sector)
+            fh.seek(locations[parent] * sector)
+            fh.write(buf)
+        fh.truncate((cursor + 31) // 32 * 32 * sector)
+
+
+def publish_image(temp, image):
+    """Create the final name atomically. POSIX rename would replace a late arrival."""
+    if os.name == "nt":
+        os.rename(temp, image)
+    else:
+        os.link(temp, image)
+        os.unlink(temp)
+
+
 def apply(args, say):
     t0 = time.time()
     out = os.path.abspath(args.out)
@@ -726,7 +829,15 @@ def apply(args, say):
                 run(start, [tool("xdvdfs"), "pack", out, temp])
             with open(temp, "rb") as fh:
                 verify_xiso(fh, files)
-            os.rename(temp, image)
+            if file_hash(temp, "sha256") != recipe["xiso_sha256"]:
+                say("  Matching the release disc layout")
+                normalise_layout(temp, out, files)
+                with open(temp, "rb") as fh:
+                    verify_xiso(fh, files)
+                if file_hash(temp, "sha256") != recipe["xiso_sha256"]:
+                    raise InputError("XISO layout differs from the release. Use xdvdfs 0.8.3 "
+                                     "and retry the verified folder with --xiso-only.")
+            publish_image(temp, image)
             say(f"  {image} ({len(files)} XDVDFS files verified)")
         else:
             say("[5/5] XISO skipped (folder only)")
@@ -958,6 +1069,16 @@ def selftest_paths():
     from pathlib import Path
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
+        image = root / "game.iso"
+        image.write_bytes(b"keep")
+        packed = root / "packed.iso"
+        packed.write_bytes(b"new")
+        try:
+            publish_image(packed, image)
+        except FileExistsError:
+            assert image.read_bytes() == b"keep" and packed.read_bytes() == b"new"
+        else:
+            raise AssertionError("replaced another image")
         out = str(root / "game")
         for suffix in (".work", ".partial"):
             folder = root / ("game" + suffix)
@@ -1297,4 +1418,10 @@ def main():
 
 
 if __name__ == "__main__":
+    if os.name == "posix":
+        # CLI termination should unwind the same process groups and private
+        # workspace as Ctrl+C, including an active FFmpeg grandchild.
+        import signal
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, signal.default_int_handler)
     sys.exit(main())

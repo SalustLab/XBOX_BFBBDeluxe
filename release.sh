@@ -1,54 +1,62 @@
 #!/usr/bin/env bash
-# Build the player release: the patcher .exe with its pinned tools, plus patch/.
+# Stage the portable Python installer and patch/. Windows also bundles the pinned .exe.
 #
 #   python hport.py package --xmv tmp/xmv          # package/ must be current
 #   python patcher/salustlab_patcher.py build      # release/patch/
 #   bash release.sh                                # release/SalustLab-BFBB-DELUXE-Xbox-<ver>.zip
 #
-# The tools are pinned by sha1 because the player's emit must reproduce ours byte for byte:
-# FFmpeg's encoder output (the XMV video) differs between builds.
+# Windows verifies the four executables. All platforms check emitted bytes against the recipe.
 #
 #   BFBB_VENDOR   vendor root containing xdelta3/, xdvdfs/ or its IndustrialPark checkout
 #   BFBB_FFMPEG   FFmpeg 7.1.1 essentials (gyan.dev) dir holding bin/ and LICENSE
 #   BFBB_EMITS    same directory as patcher build --emits (default tmp)
 set -euo pipefail
 cd "$(dirname "$0")"
-ROOT="$(pwd -W 2>/dev/null || pwd)"   # pyinstaller needs a native path on Windows
+case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) WINDOWS=1; PYTHON=python ;;
+    *) WINDOWS=0; PYTHON=python3 ;;
+esac
 
-VER="$(python -c 'import hport; print(hport.DELUXE_VERSION)' | tr -d '\r')"
+VER="$("$PYTHON" -c 'import hport; print(hport.DELUXE_VERSION)' | tr -d '\r')"
 if [[ $# -gt 1 || "${1-$VER}" != "$VER" ]]; then
     echo "release: expected DELUXE $VER" >&2
     exit 2
 fi
-VENDOR="$(cygpath -am -- "${BFBB_VENDOR:-../BFBB-DELUXE-vendor}")"
-if [[ -f "$VENDOR/IndustrialPark.sln" ]]; then
-    VENDOR="${VENDOR%/*}"
-fi
-FFMPEG="$(cygpath -am -- "${BFBB_FFMPEG:-/c/ProgramData/chocolatey/lib/ffmpeg/tools/ffmpeg}")"
-export BFBB_VENDOR="$VENDOR" BFBB_FFMPEG="$FFMPEG"
 NAME="SalustLab-BFBB-DELUXE-Xbox-Patcher"
 BASE="SalustLab-BFBB-DELUXE-Xbox-$VER"
+if (( ! WINDOWS )); then BASE="$BASE-portable"; fi
 
 [ -f release/patch/recipe.json ] || { echo "release: run 'python patcher/salustlab_patcher.py build' first" >&2; exit 2; }
 
 STAGE="$(mktemp -d release/.build-XXXXXXXX)"
 trap 'rm -rf -- "$STAGE"' EXIT
 OUT="$STAGE/$BASE"
-mkdir -p "$STAGE/bin" "$OUT/licenses"
-cp "$VENDOR/xdelta3/xdelta3-3.1.0-x86_64.exe" "$STAGE/bin/xdelta3.exe"
-cp "$VENDOR/xdvdfs/xdvdfs.exe" "$FFMPEG/bin/ffmpeg.exe" "$FFMPEG/bin/ffprobe.exe" "$STAGE/bin/"
+mkdir -p "$OUT/licenses"
+if (( WINDOWS )); then
+    ROOT="$(pwd -W)"
+    VENDOR="$(cygpath -am -- "${BFBB_VENDOR:-../BFBB-DELUXE-vendor}")"
+    if [[ -f "$VENDOR/IndustrialPark.sln" ]]; then VENDOR="${VENDOR%/*}"; fi
+    FFMPEG="$(cygpath -am -- "${BFBB_FFMPEG:-/c/ProgramData/chocolatey/lib/ffmpeg/tools/ffmpeg}")"
+    export BFBB_VENDOR="$VENDOR" BFBB_FFMPEG="$FFMPEG"
+    mkdir -p "$STAGE/bin"
+    cp "$VENDOR/xdelta3/xdelta3-3.1.0-x86_64.exe" "$STAGE/bin/xdelta3.exe"
+    cp "$VENDOR/xdvdfs/xdvdfs.exe" "$FFMPEG/bin/ffmpeg.exe" "$FFMPEG/bin/ffprobe.exe" "$STAGE/bin/"
+fi
 
 # Only the files named by the recipe can enter the distribution.
-python - "$STAGE" "$OUT" "${BFBB_EMITS:-tmp}" <<'PY'
-import shutil, sys
+"$PYTHON" - "$STAGE" "$OUT" "${BFBB_EMITS:-tmp}" <<'PY'
+import os, shutil, sys
 from pathlib import Path
 from patcher import salustlab_patcher as p
 stage, out, emits = map(Path, sys.argv[1:])
 try:
-    for tool in p.hport.TOOL_SHA1:
-        p.hport.pinned_tool(tool, stage / "bin" / (tool + ".exe"))
+    if os.name == "nt":
+        for tool in p.hport.TOOL_SHA1:
+            p.hport.pinned_tool(tool, stage / "bin" / (tool + ".exe"))
     patch = Path(p.PATCH_DEFAULT)
     recipe = p.check_release(patch, p.read_package(), emits)
+    if recipe["xiso_sha256"] != p.XISO_SHA256 or recipe["f75"] != p.hport.f75_ids():
+        raise p.InputError("recipe selections or target image changed since build")
     (out / "patch" / "deltas").mkdir(parents=True)
     shutil.copyfile(patch / "recipe.json", out / "patch" / "recipe.json")
     for name in recipe["deltas"]:
@@ -61,12 +69,20 @@ except (p.InputError, OSError, KeyError, TypeError, ValueError) as ex:
 print(f"release: {recipe['title']}, {len(recipe['files'])} files, {len(recipe['deltas'])} deltas verified")
 PY
 
-python patcher/salustlab_patcher.py --selftest
-
-python -m PyInstaller --onefile --console --noupx --name "$NAME" \
-    --paths "$ROOT" --add-binary "$ROOT/$STAGE/bin/*.exe;bin" \
-    --distpath "$OUT" --workpath "$STAGE/build" --specpath "$STAGE/build" \
-    "$ROOT/patcher/salustlab_patcher.py"
+cp hport.py patcher/salustlab_patcher.py "$OUT/"
+"$PYTHON" -B "$OUT/salustlab_patcher.py" --selftest
+if (( WINDOWS )); then
+    "$PYTHON" -m PyInstaller --onefile --console --noupx --name "$NAME" \
+        --paths "$ROOT" --add-binary "$ROOT/$STAGE/bin/*.exe;bin" \
+        --distpath "$OUT" --workpath "$STAGE/build" --specpath "$STAGE/build" \
+        "$ROOT/patcher/salustlab_patcher.py"
+    cp "$VENDOR/xdvdfs/LICENSE" "$OUT/licenses/xdvdfs-MIT.txt"
+    cp "$FFMPEG/LICENSE" "$OUT/licenses/FFmpeg.txt"
+    cat > "$OUT/licenses/xdelta3.txt" <<'EOF'
+xdelta3 3.1.0 - Copyright (C) Joshua P. MacDonald. GNU GPL version 2 or later.
+See SalustLab-patcher-GPL-3.0.txt and https://github.com/jmacd/xdelta-gpl/tree/v3.1.0/xdelta3
+EOF
+fi
 
 # Keep the ZIP usable offline and when the source repository is private.
 mkdir -p "$OUT/cover_art" "$OUT/docs/badges"
@@ -75,19 +91,14 @@ cp cover_art/cover_xbox.png "$OUT/cover_art/"
 cp docs/badges/{deluxe,platform,region,patcher,game-files,license}.svg "$OUT/docs/badges/"
 sed -E 's/\[([^]]+)\]\(NEXT_PHASE\.md[^)]*\)/\1 in the source tree/g' DEVELOPMENT.md > "$OUT/DEVELOPMENT.md"
 cp LICENSE "$OUT/licenses/SalustLab-patcher-GPL-3.0.txt"
-cp "$VENDOR/xdvdfs/LICENSE" "$OUT/licenses/xdvdfs-MIT.txt"
-cp "$FFMPEG/LICENSE" "$OUT/licenses/FFmpeg.txt"
-cat > "$OUT/licenses/xdelta3.txt" <<'EOF'
-xdelta3 3.1.0 - Copyright (C) Joshua P. MacDonald. Licensed under the Apache License 2.0.
-https://github.com/jmacd/xdelta  -  https://www.apache.org/licenses/LICENSE-2.0
-EOF
-python - "$OUT" "$NAME.exe" <<'PY'
-import subprocess, sys, zipfile
+"$PYTHON" - "$OUT" "$NAME" <<'PY'
+import os, subprocess, sys, zipfile
 from pathlib import Path
 from patcher import salustlab_patcher as p
 out = Path(sys.argv[1])
-subprocess.run([out / sys.argv[2], "--selftest"], check=True,
-               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+if os.name == "nt":
+    subprocess.run([out / (sys.argv[2] + ".exe"), "--selftest"], check=True,
+                   creationflags=subprocess.CREATE_NO_WINDOW)
 archive = str(out) + ".zip"
 members = {f.relative_to(out.parent).as_posix(): f for f in sorted(out.rglob("*")) if f.is_file()}
 with zipfile.ZipFile(archive, "x", zipfile.ZIP_DEFLATED) as z:
