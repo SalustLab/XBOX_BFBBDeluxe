@@ -6,7 +6,7 @@
 
 <p align="center">
   An unofficial port of <b>Gravity's GameCube mod</b> to the <b>original Xbox</b> by <b>SalustLab</b>.<br>
-  Build a game folder for your Xbox hard drive or an XISO for xemu.
+  Build a game folder for your Xbox hard drive or an XISO for xbased/xemu.
 </p>
 
 <p align="center">
@@ -63,7 +63,7 @@ Extract the entire ZIP and keep `patch/` beside the installer.
 2. Select the DELUXE folder. If you can see `mod.json` inside it, you're at the right level.
 3. Choose a **new output folder** outside the game, mod and patch folders. **Choose parent…**
    suggests a folder named `BFBB DELUXE Xbox`. You can edit the name.
-4. Tick **Also create an XISO image for xemu** if you want a disc image.
+4. Tick **Also create an XISO image for xbased/xemu** if you want a disc image.
 5. Select **Build Xbox game**. Keep the installer open until it says **Done**.
 
 The installer checks all **280 files**. For an XISO, it also reads back all 280 files
@@ -115,10 +115,11 @@ movies. The full game has yet to be verified on macOS.
 ## Command line
 
 Run these examples in **Command Prompt** from the extracted patcher folder.
+Use `start "" /wait` so the prompt waits for the graphical EXE to finish.
 Replace the example paths with your own.
 
 ```bat
-SalustLab-BFBB-DELUXE-Xbox-Patcher.exe --xbox "D:\Games\BFBB Xbox" ^
+start "" /wait SalustLab-BFBB-DELUXE-Xbox-Patcher.exe --xbox "D:\Games\BFBB Xbox" ^
     --deluxe "D:\Mods\Battle for Bikini Bottom DELUXE [1.2.3]" ^
     --out "D:\Games\BFBB DELUXE Xbox" --xiso
 ```
@@ -139,7 +140,7 @@ If packing fails after the game folder has been verified, keep the folder and ru
 command without either input. Move any existing image with the same name first.
 
 ```bat
-SalustLab-BFBB-DELUXE-Xbox-Patcher.exe --out "D:\Games\BFBB DELUXE Xbox" --xiso-only
+start "" /wait SalustLab-BFBB-DELUXE-Xbox-Patcher.exe --out "D:\Games\BFBB DELUXE Xbox" --xiso-only
 ```
 
 On Linux and macOS the same options work with the Python script.

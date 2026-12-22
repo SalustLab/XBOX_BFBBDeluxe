@@ -6290,7 +6290,10 @@ def movie_to_xmv(src, ffmpeg, ffprobe):
     RWLogo carries none."""
     from fractions import Fraction
     import tempfile
+    # A windowed installer has no console for its video tools to inherit.
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     streams = json.loads(subprocess.run([ffprobe, "-v", "error", "-show_streams", "-of", "json", src],
+                                        creationflags=flags,
                                         capture_output=True, check=True).stdout)["streams"]
     v = next(s for s in streams if s["codec_type"] == "video")
     a = next((s for s in streams if s["codec_type"] == "audio"), None)
@@ -6299,7 +6302,7 @@ def movie_to_xmv(src, ffmpeg, ffprobe):
         avi = os.path.join(tmp, "v.avi")
         subprocess.run([ffmpeg, "-v", "error", "-y", "-i", src, "-an", "-fps_mode", "passthrough",
                         "-c:v", "wmv2", "-q:v", str(XMV_QUALITY), "-g", str(XMV_GOP), "-f", "avi", avi],
-                       check=True)
+                       creationflags=flags, check=True)
         with open(avi, "rb") as fh:
             extra, payloads = avi_video(fh.read())
     if not payloads or not all(payloads) or not extra:
@@ -6313,7 +6316,8 @@ def movie_to_xmv(src, ffmpeg, ffprobe):
     blocks = t[-1] * rate // (1000 * XADPCM_SAMPLES)
     if blocks:
         pcm = array.array("h", subprocess.run([ffmpeg, "-v", "error", "-i", src, "-vn", "-ac", "2",
-                                               "-f", "s16le", "-"], capture_output=True, check=True).stdout)
+                                               "-f", "s16le", "-"], creationflags=flags,
+                                               capture_output=True, check=True).stdout)
         need = blocks * XADPCM_SAMPLES
         chans = [list(pcm[c::2][:need]) for c in range(2)]
         facts["audio_samples"], facts["audio_used"] = len(pcm) // 2, need

@@ -92,6 +92,20 @@ def fixture(root, xbox, deluxe, patch):
     print("Format 3, F75 identifiers, synthetic WMV2 and xdelta3 passed", flush=True)
 
 
+def check_windows_exe(exe):
+    # PE optional header Subsystem, IMAGE_SUBSYSTEM_WINDOWS_GUI = 2.
+    with exe.open("rb") as f:
+        f.seek(0x3c)
+        pe, = struct.unpack("<I", f.read(4))
+        f.seek(pe + 24 + 68)
+        assert f.read(2) == b"\x02\x00", "double-click would open a console"
+    test = subprocess.run([exe, "--selftest"], input=b"", capture_output=True, timeout=120, check=True)
+    assert b"selftest: ok" in test.stdout, test
+    cli = subprocess.run([exe, "--cli"], input=b"", capture_output=True, timeout=120)
+    assert cli.returncode == 2 and b"Xbox game" in cli.stdout and b"No input" in cli.stderr, cli
+    print("Windows GUI executable, redirected CLI and bundled selftest passed")
+
+
 def check_fast_child():
     """Exercise the real Windows job API after xdelta has already exited."""
     from unittest.mock import patch
@@ -219,5 +233,8 @@ def check(root):
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Run without -O")
-    with tempfile.TemporaryDirectory() as tmp:
-        check(Path(tmp))
+    if len(sys.argv) == 2:
+        check_windows_exe(Path(sys.argv[1]).resolve())
+    else:
+        with tempfile.TemporaryDirectory() as tmp:
+            check(Path(tmp))

@@ -1253,7 +1253,7 @@ def run_gui(args):
             ttk.Button(frame, text="ISO / XISO…", command=lambda: browse("xbox", "Xbox disc image", True)).grid(
                 row=3, column=2, padx=(6, 0))
     entries["out"].insert(0, DEFAULT_OUT)
-    ttk.Checkbutton(frame, text="Also create an XISO image for xemu", variable=xiso).grid(
+    ttk.Checkbutton(frame, text="Also create an XISO image for xbased/xemu", variable=xiso).grid(
         row=8, column=0, columnspan=3, sticky="w", pady=12)
 
     # Only the main thread touches Tk. Keep the app alive until apply has
@@ -1344,10 +1344,50 @@ def run_gui(args):
     return rc
 
 
+def attach_cli_console():
+    """Reuse the command shell for a windowed one-file EXE. Never create a console."""
+    if os.name != "nt" or not FROZEN or None not in (sys.stdin, sys.stdout, sys.stderr):
+        return
+    import ctypes as ct
+    from ctypes.wintypes import DWORD, HANDLE, LONG, WCHAR
+
+    # The immediate parent is PyInstaller's windowed unpacker. Its parent
+    # is the caller. Keep redirected streams intact for pipes and automation.
+    class ProcessEntry(ct.Structure):
+        _fields_ = [("size", DWORD), ("usage", DWORD), ("pid", DWORD), ("heap", ct.c_size_t),
+                    ("module", DWORD), ("threads", DWORD), ("parent", DWORD),
+                    ("priority", LONG), ("flags", DWORD), ("name", WCHAR * 260)]
+
+    kernel = ct.WinDLL("kernel32")
+    kernel.CreateToolhelp32Snapshot.restype = HANDLE
+    snapshot = kernel.CreateToolhelp32Snapshot(2, 0)  # TH32CS_SNAPPROCESS
+    if snapshot == HANDLE(-1).value:
+        return
+    try:
+        entry = ProcessEntry(ct.sizeof(ProcessEntry))
+        parent = os.getppid()
+        found = kernel.Process32FirstW(HANDLE(snapshot), ct.byref(entry))
+        while found:
+            if entry.pid == parent:
+                if entry.parent and kernel.AttachConsole(entry.parent):
+                    if sys.stdin is None:
+                        sys.stdin = open("CONIN$", "r", encoding="utf-8")
+                    if sys.stdout is None:
+                        sys.stdout = open("CONOUT$", "w", encoding="utf-8", buffering=1)
+                    if sys.stderr is None:
+                        sys.stderr = open("CONOUT$", "w", encoding="utf-8", buffering=1)
+                break
+            found = kernel.Process32NextW(HANDLE(snapshot), ct.byref(entry))
+    finally:
+        kernel.CloseHandle(HANDLE(snapshot))
+
+
 def main():
     argv = sys.argv[1:]
     if argv[:1] == ["_hport"]:
         return hport_child(argv[1:])
+    if argv:
+        attach_cli_console()
     hport.safe_console()
     ap = argparse.ArgumentParser(description=TITLE,
                                  epilog="Run without arguments for the installer, or use --cli for prompts.")
@@ -1385,8 +1425,11 @@ def main():
         gui_rc = run_gui(args)
         if gui_rc is not None:
             return gui_rc
+        attach_cli_console()
     interactive = not argv or args.cli
     if interactive:
+        if sys.stdin is None or sys.stdout is None or sys.stderr is None:
+            return EXIT["input"]
         try:
             prompt_paths(args)
         except EOFError:

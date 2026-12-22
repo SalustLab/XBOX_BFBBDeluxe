@@ -72,7 +72,7 @@ PY
 cp hport.py patcher/salustlab_patcher.py "$OUT/"
 "$PYTHON" -B "$OUT/salustlab_patcher.py" --selftest
 if (( WINDOWS )); then
-    "$PYTHON" -m PyInstaller --onefile --console --noupx --name "$NAME" \
+    "$PYTHON" -m PyInstaller --onefile --windowed --noupx --name "$NAME" \
         --paths "$ROOT" --add-binary "$ROOT/$STAGE/bin/*.exe;bin" \
         --distpath "$OUT" --workpath "$STAGE/build" --specpath "$STAGE/build" \
         "$ROOT/patcher/salustlab_patcher.py"
