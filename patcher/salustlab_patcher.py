@@ -1046,8 +1046,181 @@ def selftest():
 
 # ------------------------------------------------------------------ entry
 
-def ask(prompt):
-    return input(prompt).strip().strip('"').strip("'")
+DEFAULT_OUT = os.path.join(os.path.dirname(sys.executable) if FROZEN else hport.WORKDIR,
+                           "BFBB DELUXE Xbox")
+
+
+def unquote(path):
+    path = path.strip()
+    if len(path) >= 2 and path[0] in "\"'" and path[-1] == path[0]:
+        return path[1:-1]
+    return path
+
+
+def prompt_paths(args):
+    print(f"{TITLE}\n\nType or paste each path and press Enter.\n")
+    if not args.xiso_only:
+        args.xbox = args.xbox or unquote(input("1) Xbox game (USA folder, ISO or XISO): "))
+        args.deluxe = args.deluxe or unquote(input(f"2) {MOD_NAME} folder (files/ and mod.json): "))
+    args.out = args.out or unquote(input(f"Output folder [{DEFAULT_OUT}]: ")) or DEFAULT_OUT
+    if not (args.xiso or args.xiso_only):
+        args.xiso = input("Also create an XISO image? [y/N]: ").strip().lower().startswith("y")
+    print()
+
+
+def run_gui(args):
+    """Return None to use terminal prompts if no desktop or Tk is available."""
+    if any(os.getenv(key) for key in ("CI", "SSH_CONNECTION", "SSH_TTY", "SSH_CLIENT")):
+        return None
+    if sys.platform == "darwin":
+        # Aqua Tk can abort before raising TclError outside a logged-in desktop.
+        try:
+            if not os.getuid() or os.stat("/dev/console").st_uid != os.getuid():
+                return None
+        except OSError:
+            return None
+    elif os.name != "nt" and not os.getenv("DISPLAY"):
+        return None
+    try:
+        import tkinter as tk
+        from tkinter import filedialog, messagebox, ttk
+    except ImportError:
+        return None
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        return None
+
+    import queue
+    root.title(TITLE)
+    frame = ttk.Frame(root, padding=20)
+    frame.pack(fill="both", expand=True)
+    frame.columnconfigure(0, weight=1)
+    ttk.Label(frame, text=f"Battle for Bikini Bottom {MOD_NAME}", font="TkHeadingFont").grid(
+        row=0, column=0, columnspan=3, sticky="w")
+    ttk.Label(frame, text="Build a new Xbox game folder. Your originals stay untouched.").grid(
+        row=1, column=0, columnspan=3, sticky="w", pady=(2, 8))
+    xiso = tk.BooleanVar()
+    entries = {}
+
+    def browse(field, title, image=False):
+        if image:
+            path = filedialog.askopenfilename(parent=root, title=title,
+                                              filetypes=[("Xbox images", "*.iso *.xiso *.ISO *.XISO"),
+                                                         ("All files", "*")])
+        else:
+            path = filedialog.askdirectory(parent=root, title=title, mustexist=True)
+        if path:
+            if field == "out":
+                path = os.path.join(path, os.path.basename(DEFAULT_OUT))
+            entry = entries[field]
+            entry.delete(0, "end")
+            entry.insert(0, os.path.normpath(path))
+            entry.xview_moveto(1)
+
+    fields = (("xbox", "Xbox game (USA)"), ("deluxe", f"{MOD_NAME} folder with files/ and mod.json"),
+              ("out", "New output folder"))
+    for row, (field, title) in enumerate(fields, 1):
+        ttk.Label(frame, text=title).grid(row=row * 2, column=0, columnspan=3, sticky="w", pady=(10, 3))
+        entry = ttk.Entry(frame, width=46)
+        entry.grid(row=row * 2 + 1, column=0, sticky="ew")
+        entries[field] = entry
+        button = "Choose parent…" if field == "out" else "Folder…"
+        ttk.Button(frame, text=button, command=lambda f=field, t=title: browse(f, t)).grid(
+            row=row * 2 + 1, column=1, columnspan=1 if field == "xbox" else 2, sticky="ew", padx=(6, 0))
+        if field == "xbox":
+            ttk.Button(frame, text="ISO / XISO…", command=lambda: browse("xbox", "Xbox disc image", True)).grid(
+                row=3, column=2, padx=(6, 0))
+    entries["out"].insert(0, DEFAULT_OUT)
+    ttk.Checkbutton(frame, text="Also create an XISO image for xemu", variable=xiso).grid(
+        row=8, column=0, columnspan=3, sticky="w", pady=12)
+
+    # Only the main thread touches Tk. Keep the app alive until apply has
+    # reaped its children and finished promoting or cleaning the workspace.
+    events = queue.SimpleQueue()
+    busy = False
+    rc = EXIT["ok"]
+
+    def worker():
+        try:
+            events.put((apply(args, events.put), None))
+        except InputError as ex:
+            events.put((EXIT["input"], str(ex)))
+        except Exception as ex:
+            events.put((EXIT["failed"], str(ex)))
+
+    def poll():
+        nonlocal busy, rc
+        while not events.empty():
+            message = events.get()
+            if isinstance(message, str):
+                if message.startswith("["):
+                    stage.configure(text=message)
+                    detail.configure(text="")
+                else:
+                    detail.configure(text=message.strip())
+                continue
+            rc, error = message
+            busy = False
+            progress.stop()
+            for control in controls:
+                control.state(["!disabled"])
+            if rc:
+                packing = args.xiso and stage.cget("text").startswith("[5/5]")
+                title = "Xbox folder verified. Could not finish the XISO." if packing else "Could not finish"
+                retry = "Keep this folder. See the README to retry with --out and --xiso-only." if packing else ""
+                stage.configure(text=title)
+                detail.configure(text=retry)
+                if "overlapping paths" in error:
+                    error = "Keep the game, mod, patch and output in separate folders.\n\n" + error
+                messagebox.showerror(title, error + ("\n\n" + retry if retry else ""), parent=root)
+            else:
+                progress.configure(mode="determinate", value=100)
+                stage.configure(text="Done. Xbox files verified." if not args.xiso
+                                else "Done. Xbox files and XISO verified.")
+            return
+        root.after(100, poll)
+
+    def start():
+        nonlocal busy
+        for field, title in fields:
+            path = unquote(entries[field].get())
+            if not path:
+                messagebox.showwarning("Missing path", f"Choose a path for {title}.", parent=root)
+                entries[field].focus_set()
+                return
+            setattr(args, field, path)
+        args.xiso = xiso.get()
+        busy = True
+        for control in controls:
+            control.state(["disabled"])
+        stage.configure(text="Checking the patch…")
+        detail.configure(text="")
+        progress.configure(mode="indeterminate")
+        progress.start()
+        threading.Thread(target=worker).start()
+        root.after(100, poll)
+
+    def close():
+        if busy:
+            detail.configure(text="Please keep this window open until the current build finishes.")
+        else:
+            root.destroy()
+
+    ttk.Button(frame, text="Build Xbox game", command=start).grid(row=9, column=0, columnspan=3, sticky="ew")
+    controls = frame.winfo_children()
+    progress = ttk.Progressbar(frame)
+    progress.grid(row=10, column=0, columnspan=3, sticky="ew", pady=(16, 8))
+    stage = ttk.Label(frame, text="Select your game and mod to begin.", wraplength=480)
+    stage.grid(row=11, column=0, columnspan=3, sticky="w")
+    detail = ttk.Label(frame, wraplength=480)
+    detail.grid(row=12, column=0, columnspan=3, sticky="w")
+    root.protocol("WM_DELETE_WINDOW", close)
+    root.update_idletasks()
+    entries["out"].xview_moveto(1)
+    root.minsize(root.winfo_reqwidth(), root.winfo_reqheight())
+    root.mainloop()
+    return rc
 
 
 def main():
@@ -1055,16 +1228,18 @@ def main():
     if argv[:1] == ["_hport"]:
         return hport_child(argv[1:])
     hport.safe_console()
-    ap = argparse.ArgumentParser(description=TITLE)
+    ap = argparse.ArgumentParser(description=TITLE,
+                                 epilog="Run without arguments for the installer, or use --cli for prompts.")
     ap.add_argument("command", nargs="?", default="apply", choices=["apply", "build"])
     ap.add_argument("--xbox", help="Xbox game: folder, Redump ISO or XISO")
     ap.add_argument("--deluxe", help=f"{MOD_NAME} release folder (files/ + mod.json)")
+    ap.add_argument("--cli", action="store_true", help="use terminal prompts instead of the graphical installer")
     ap.add_argument("--out", help="output folder (apply) / patch folder (build)")
     ap.add_argument("--xiso", action="store_true", help="also pack an XISO image")
     ap.add_argument("--xiso-only", action="store_true",
                     help="verify the existing --out folder and retry just the XISO")
     ap.add_argument("--patch", default=PATCH_DEFAULT,
-                    help="patch folder (default: patch/ beside the exe, release/patch/ from source)")
+                    help="patch folder (default: patch/ in the release, release/patch/ in the repository)")
     ap.add_argument("--keep-work", action="store_true", help="keep the intermediate files")
     ap.add_argument("--emits", default=os.path.join(hport.WORKDIR, "tmp"),
                     help="build: the emit dirs the package was converted with")
@@ -1085,16 +1260,19 @@ def main():
             print(f"build: {ex}", file=sys.stderr)
             return EXIT["failed"]
 
-    interactive = not argv
+    if not argv:
+        gui_rc = run_gui(args)
+        if gui_rc is not None:
+            return gui_rc
+    interactive = not argv or args.cli
     if interactive:
-        print(f"{TITLE}\n\nDrag a file or folder into this window, then press Enter.\n")
-        args.xbox = ask("1) Xbox game (folder, ISO or XISO): ")
-        args.deluxe = ask(f"2) {MOD_NAME} folder (the one with files/ and mod.json): ")
-        default_out = os.path.join(os.path.dirname(sys.executable if FROZEN else HERE),
-                                   "BFBB DELUXE Xbox")
-        args.out = ask(f"3) Output folder [{default_out}]: ") or default_out
-        args.xiso = ask("4) Also create an XISO image? [y/N]: ").lower().startswith("y")
-        print()
+        try:
+            prompt_paths(args)
+        except EOFError:
+            print("\nNo input. Run with --help for command-line options.", file=sys.stderr)
+            return EXIT["input"]
+        except KeyboardInterrupt:
+            return 130
     required = ("out",) if args.xiso_only else ("xbox", "deluxe", "out")
     missing = [f for f in required if not getattr(args, f)]
     rc = EXIT["input"]
@@ -1112,8 +1290,9 @@ def main():
         except Exception as ex:
             print(f"\nFailed: {ex}", file=sys.stderr)
             rc = EXIT["failed"]
-    if interactive:
-        input("\nPress Enter to close.")
+    if interactive and FROZEN and os.name == "nt" and sys.stdin.isatty():
+        with contextlib.suppress(EOFError, KeyboardInterrupt):
+            input("\nPress Enter to close.")
     return rc
 
 
