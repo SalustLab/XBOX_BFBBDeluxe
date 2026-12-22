@@ -1,0 +1,75 @@
+name: Patcher
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - run: python patcher/salustlab_patcher.py --selftest
+
+      - name: Get the pinned Windows tools
+        if: runner.os == 'Windows'
+        shell: python
+        run: |
+          import hashlib, io, urllib.request, zipfile
+          from pathlib import Path
+
+          target = Path("patcher/bin")
+          target.mkdir()
+          def fetch(asset, sha256, members):
+              with urllib.request.urlopen("https://github.com/" + asset, timeout=120) as response:
+                  data = response.read()
+              if hashlib.sha256(data).hexdigest() != sha256:
+                  raise SystemExit(f"Unexpected SHA256 for {asset}")
+              with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                  for member, name in members.items():
+                      (target / name).write_bytes(archive.read(member))
+
+          fetch("jmacd/xdelta-gpl/releases/download/v3.1.0/xdelta3-3.1.0-x86_64.exe.zip",
+                "b10e0d1df3e212e5a2d37d5c088d2f72ecec760bc3c26caeca51499c3118b93a",
+                {"xdelta3-3.1.0-x86_64.exe": "xdelta3.exe"})
+          fetch("antangelo/xdvdfs/releases/download/v0.8.3/xdvdfs-windows-1cc850bf1b3487fad7ec7c9eed01d83e8fc75ba4.zip",
+                "008b1b3a63f1ecb00d1ed51ab154053fd0f7c41c68e973455bbe77ab989a7cc5",
+                {"xdvdfs.exe": "xdvdfs.exe"})
+          fetch("GyanD/codexffmpeg/releases/download/7.1.1/ffmpeg-7.1.1-essentials_build.zip",
+                "04861d3339c5ebe38b56c19a15cf2c0cc97f5de4fa8910e4d47e5e6404e4a2d4",
+                {f"ffmpeg-7.1.1-essentials_build/bin/{tool}.exe": tool + ".exe" for tool in ("ffmpeg", "ffprobe")})
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg xdelta3
+      - if: runner.os == 'macOS'
+        run: brew install ffmpeg xdelta
+      - if: runner.os != 'Windows'
+        run: cargo install --locked --version 0.8.3 xdvdfs-cli
+
+      - name: Rebuild and verify a synthetic 280-file game and XISO
+        run: python patcher/test_patcher.py
+      - name: Smoke-test the portable script layout
+        if: runner.os != 'Windows'
+        run: |
+          bash -n release.sh
+          mkdir portable
+          cp hport.py patcher/salustlab_patcher.py portable/
+          python portable/salustlab_patcher.py --selftest
+      - name: Smoke-test the bundled Windows installer
+        if: runner.os == 'Windows'
+        run: |
+          python -m pip install pyinstaller==6.21.0
+          python -m PyInstaller --onefile --console --noupx --paths . --add-binary "patcher/bin/*.exe:bin" patcher/salustlab_patcher.py
+          .\dist\salustlab_patcher.exe --selftest
