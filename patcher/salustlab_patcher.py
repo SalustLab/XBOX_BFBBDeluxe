@@ -3,8 +3,7 @@
 
 Player side (the default): rebuilds the Xbox port from the player's own copies of
   1. SpongeBob SquarePants: Battle for Bikini Bottom, Xbox (USA) - a folder, a Redump ISO or an XISO;
-  2. Battle for Bikini Bottom DELUXE (GameCube) - its release folder (files/ + mod.json);
-  3. the retail GameCube disc DELUXE is applied to (GQPE78 rev 0) - a plain .iso.
+  2. Battle for Bikini Bottom DELUXE - its release folder (files/ + mod.json).
 The patch carries no game or mod data: hport's transcoders run here, on the player's files,
 and xdelta3 closes the rest. Every output file is checked against the sha1 the release
 was built with.
@@ -31,20 +30,24 @@ from pathlib import PureWindowsPath
 
 FROZEN = getattr(sys, "frozen", False)
 HERE = sys._MEIPASS if FROZEN else os.path.dirname(os.path.abspath(__file__))
-if not FROZEN:
+if not FROZEN and not os.path.isfile(os.path.join(HERE, "hport.py")):
     sys.path.insert(0, os.path.dirname(HERE))   # hport.py lives at the repo root
 import hport  # noqa: E402
 
 MOD_NAME = f"DELUXE {hport.DELUXE_VERSION}"
 TITLE = f"SalustLab - BFBB {MOD_NAME} for Xbox - patcher"
-PATCH_FORMAT = 2
-PATCH_DEFAULT = os.path.join(os.path.dirname(sys.executable), "patch") if FROZEN else \
-    os.path.join(hport.WORKDIR, "release", "patch")
+PATCH_FORMAT = 3
+if FROZEN:
+    PATCH_DEFAULT = os.path.join(os.path.dirname(sys.executable), "patch")
+elif HERE == hport.WORKDIR:
+    PATCH_DEFAULT = os.path.join(HERE, "patch")
+else:
+    PATCH_DEFAULT = os.path.join(hport.WORKDIR, "release", "patch")
+XISO_SHA256 = "18f0db6ddc362a16ab2c508dd2d206969cc00f6ef9ab58c1a44fd408501ab4d1"
 GC_ID, GC_REVISION = "GQPE78", 0
 GC_DISC = "360ea847befccf40c2f7fb1a741bd533ff34845a"  # retail archive fingerprint
 RECIPE_HEADER = {"format": PATCH_FORMAT, "version": hport.DELUXE_VERSION, "title": TITLE,
-                 "gc_id": GC_ID, "gc_revision": GC_REVISION, "gc_disc": GC_DISC,
-                 "tools": hport.TOOL_SHA1}
+                 "tools": {"windows_sha1": hport.TOOL_SHA1}}
 EMITS = ("rwtx", "sound", "geom", "csn", "text", "xmv")
 XDVDFS_MAGIC = b"MICROSOFT*XBOX*MEDIA"
 # Where the XDVDFS partition starts: XISO, Redump XGD1, XGD2, XGD3.
@@ -260,12 +263,14 @@ def tree_index(root, skip=()):
     return idx
 
 
-def canonical_xbox(root, index, files, work):
+def canonical_tree(root, index, names, work, dest_name, *, reserve=0):
     """The scan keys and the retail twin lookups must see the same spelling as the recipe."""
-    paths = [(e["rel"], index[e["rel"].lower()]) for e in files if e["rel"].lower() in index]
+    paths = [(rel, index[rel.lower()]) for rel in names if rel.lower() in index]
     if all(os.path.relpath(src, root).replace(os.sep, "/") == rel for rel, src in paths):
         return root
-    dest = os.path.join(work, "canonical")
+    if reserve:
+        check_space(work, reserve, False, extra=sum(os.path.getsize(src) for _, src in paths))
+    dest = os.path.join(work, dest_name)
     for rel, src in paths:
         path = os.path.join(dest, *rel.split("/"))
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -358,7 +363,34 @@ def check_emits(recipe, emit_root):
         except FileNotFoundError:
             actual = None
         if actual != expected:
+            if ref.startswith("emit:xmv/"):
+                raise RuntimeError(f"FFmpeg produced a different movie ({ref}). Try FFmpeg and ffprobe "
+                                   "7.1.1 via BFBB_FFMPEG or use the bundled Windows installer. "
+                                   "No Xbox files were built.")
             raise RuntimeError(f"converted source does not match the release: {ref}")
+
+
+def check_f75(groups, inputs):
+    """Only references to checked archives, with one Xbox donor per mod asset."""
+    if not isinstance(groups, dict) or set(groups) != {"text", "rwtx", "modl", "sound"}:
+        raise InputError("invalid f75 groups")
+    donors = {ref[5:].lower() for ref in inputs if ref.startswith("xbox:")}
+    seen = set()
+    for rows in groups.values():
+        if not isinstance(rows, list):
+            raise InputError("invalid f75 identifiers")
+        for row in rows:
+            if not isinstance(row, list) or len(row) != 3:
+                raise InputError("invalid f75 entry")
+            rel, aid, donor = row
+            if (not isinstance(rel, str) or not isinstance(donor, str)
+                    or not rel.lower().endswith(hport.ARCHIVE_EXT) or not donor.endswith(hport.ARCHIVE_EXT)
+                    or "mod:" + rel not in inputs or donor not in donors
+                    or type(aid) is not int or not 0 <= aid <= 0xffffffff or (rel, aid) in seen):
+                raise InputError("invalid or duplicate f75 asset")
+            seen.add((rel, aid))
+        if rows != sorted(rows):
+            raise InputError("unsorted f75 identifiers")
 
 
 def read_recipe(patch):
@@ -370,13 +402,19 @@ def read_recipe(patch):
             if recipe.get(key) != want:
                 raise InputError(f"{patch}: incompatible {key} for {TITLE} (expected {want})")
         files, inputs, deltas = recipe["files"], recipe["inputs"], recipe["deltas"]
+        if set(recipe) != {*RECIPE_HEADER, "inputs", "files", "deltas", "f75", "xiso_sha256"}:
+            raise InputError("unexpected or missing recipe fields")
+        if not re.fullmatch("[0-9a-f]{64}", recipe["xiso_sha256"]):
+            raise InputError("invalid xiso_sha256")
+        check_f75(recipe["f75"], inputs)
         if len(files) != 280 or len({safe_rel(e["rel"]).lower() for e in files}) != len(files):
             raise InputError("expected 280 distinct Xbox files in recipe")
         videos = set()
         needed = set()
         names = set()
         for i, e in enumerate(files):
-            if not re.fullmatch("[0-9a-f]{40}", e["sha1"]) or not isinstance(e["size"], int) or e["size"] < 0:
+            if (set(e) != {"rel", "size", "sha1", "refs", "delta"} or not isinstance(e["refs"], list)
+                    or not re.fullmatch("[0-9a-f]{40}", e["sha1"]) or type(e["size"]) is not int or e["size"] < 0):
                 raise InputError(f"invalid size or hash for {e['rel']}")
             refs = e["refs"]
             if e["delta"] is not None:
@@ -498,7 +536,7 @@ def build(args):
     work = tempfile.mkdtemp(prefix=".patch-", dir=parent)
     try:
         staged = os.path.join(work, "patch")
-        build_patch(manifest, args.emits, staged, work)
+        build_patch(manifest, args.emits, staged, work, hport.f75_ids(), XISO_SHA256)
         check_release(staged, manifest)
         promote(staged, out)
     finally:
@@ -509,7 +547,7 @@ def build(args):
     return 0
 
 
-def build_patch(manifest, emit_root, out, work):
+def build_patch(manifest, emit_root, out, work, f75, xiso_sha256):
     deltas = os.path.join(out, "deltas")
     os.makedirs(deltas)
     trees, emits = source_indexes(manifest, emit_root)
@@ -541,7 +579,8 @@ def build_patch(manifest, emit_root, out, work):
     # tables per process. One encoder per logical CPU can exhaust memory.
     with concurrent.futures.ThreadPoolExecutor(min(os.cpu_count() or 4, 4)) as ex, child_batch() as start:
         files = list(ex.map(lambda ie: one(*ie), enumerate(manifest["files"])))
-    recipe = {**RECIPE_HEADER, "inputs": dict(sorted(inputs.items())), "files": files,
+    recipe = {**RECIPE_HEADER, "f75": f75, "xiso_sha256": xiso_sha256,
+              "inputs": dict(sorted(inputs.items())), "files": files,
               "deltas": {name: sha1_file(os.path.join(deltas, name)) for name in sorted(os.listdir(deltas))}}
     with open(os.path.join(out, "recipe.json"), "w", encoding="utf-8") as fh:
         json.dump(recipe, fh, indent=0)
@@ -553,19 +592,21 @@ def build_patch(manifest, emit_root, out, work):
 
 # ------------------------------------------------------------------ player: apply
 
-def set_roots(xbox, mod, gc_iso, work):
-    hport.GAME_ROOT, hport.MOD_ROOT, hport.GC_ISO, hport.WORKDIR = xbox, mod, gc_iso, work
+def set_roots(xbox, mod, work):
+    hport.GAME_ROOT, hport.MOD_ROOT, hport.WORKDIR = xbox, mod, work
     hport.LEDGER = os.path.join(work, "ledger.jsonl")
     hport.OUTDIR = os.path.join(work, "out")
     hport.CONVERT_LOG = os.path.join(work, "convert-log.jsonl")
     hport.PACKAGE_DIR = os.path.join(work, "package")
-    hport._GC_ISO_FST = None
+    hport.GC_ISO = None
+    with open(os.path.join(work, "f75.json"), encoding="utf-8") as fh:
+        hport.PLAYER_F75 = json.load(fh)
 
 
 def hport_child(argv):
-    """`_hport XBOX MOD GC WORK verb ...`: one hport verb over the player's roots."""
-    set_roots(*argv[:4])
-    sys.argv = ["hport"] + argv[4:]
+    """One emitter or scan, with a private copy of the validated selections."""
+    set_roots(*argv[:3])
+    sys.argv = ["hport"] + argv[3:]
     return hport.main()
 
 
@@ -574,24 +615,20 @@ def hport_cmd(roots, *verb):
     return me + ["_hport", *roots, *verb]
 
 
-def check_space(parent, total, only):
+def check_space(parent, total, only, *, extra=0):
     # 1.2.3: 1.87 GB of emitters and 1.86 GB of retail files (image or
     # canonical copy). The eight largest concurrent delta sources total
     # 2.20 GB and are removed before packing. Reserve the larger XISO size.
-    need = total + (64 << 20)
+    need = total + (64 << 20) + extra
     if only:
         if shutil.disk_usage(parent).free < need:
             raise InputError(f"not enough space in {parent}: need {need:,} bytes for the image")
         return
     need += total + (4 << 30)
-    temp = tempfile.gettempdir()
-    scratch = 512 << 20  # FFmpeg AVI
-    if os.stat(parent).st_dev == os.stat(temp).st_dev:
-        need += scratch
-    for path, size in ((temp, scratch), (parent, need)):
-        free = shutil.disk_usage(path).free
-        if free < size:
-            raise InputError(f"not enough space in {path}: need {size:,} bytes, {free:,} free")
+    need += 512 << 20  # FFmpeg AVI in the private workspace
+    free = shutil.disk_usage(parent).free
+    if free < need:
+        raise InputError(f"not enough space in {parent}: need {need:,} bytes, {free:,} free")
 
 
 @contextlib.contextmanager
@@ -637,7 +674,10 @@ def apply(args, say):
     t0 = time.time()
     out = os.path.abspath(args.out)
     only = args.xiso_only
-    inputs = [args.patch] if only else [args.patch, args.xbox, args.deluxe, args.gc_iso]
+    inputs = [args.patch]
+    if not only:
+        # files/ may be a symlink or a junction outside the selected directory.
+        inputs.extend([args.xbox, args.deluxe, os.path.join(args.deluxe, "files")])
     image = out + ".xiso.iso" if args.xiso or only else None
     destinations = [out] + ([image] if image else [])
     if os.name == "nt":
@@ -654,9 +694,9 @@ def apply(args, say):
             rel = ""
         if rel.split(os.sep)[0].lower() not in {s.lower() for s in hport.NOT_GAME}:
             check_paths([args.xbox], [args.deluxe])
-        check_paths([args.xbox, args.deluxe], [args.gc_iso, args.patch])
+        check_paths(inputs[1:], [args.patch])
         # tempfile probes a candidate by writing into it. Check configured
-        # directories before that probe and the actual FFmpeg temp root after it.
+        # directories before that probe and the selected temp root after it.
         for var in ("TMPDIR", "TEMP", "TMP"):
             if os.environ.get(var):
                 check_paths(inputs + destinations, [os.environ[var]], temporary_root=True)
@@ -707,26 +747,15 @@ def apply_files(args, say, recipe, out, work, partial):
     retail = tree_index(xbox, hport.NOT_GAME)
     if "default.xbe" not in retail:
         raise InputError(f"{xbox}: no default.xbe here - point at the Xbox game folder or its ISO/XISO")
-    mod = os.path.abspath(args.deluxe)
-    if os.path.isdir(os.path.join(mod, "files")):
-        mod = os.path.join(mod, "files")
-    if not os.path.exists(os.path.join(mod, "boot.HIP")):
-        raise InputError(f"{args.deluxe}: not the DELUXE release folder (no files/boot.HIP)")
-    gc = os.path.abspath(args.gc_iso)
-    if not os.path.isfile(gc):
-        raise InputError(f"{gc}: the GameCube disc must be a plain .iso file")
-    set_roots(xbox, mod, gc, work)
-
     say("[2/5] Checking your files")
+    mod = os.path.abspath(os.path.join(args.deluxe, "files"))
     try:
-        disc = gc_fingerprint()
-    except Exception as ex:
-        raise InputError(f"{gc}: unreadable as a GameCube disc ({ex}). Use a plain .iso "
-                         "(Dolphin can convert .rvz/.gcz back to .iso).")
-    if disc != recipe["gc_disc"]:
-        raise InputError("The GameCube disc is not the one DELUXE needs: SpongeBob "
-                         "SquarePants: Battle for Bikini Bottom (USA), GQPE78, revision 0, "
-                         "WITHOUT the mod applied.")
+        with open(os.path.join(args.deluxe, "mod.json"), encoding="utf-8-sig") as fh:
+            name = json.load(fh).get("ModName")
+    except (OSError, ValueError, AttributeError) as ex:
+        raise InputError(f"Select the {MOD_NAME} folder containing files/ and mod.json.") from ex
+    if name != hport.MOD_FOLDER or not os.path.isdir(mod):
+        raise InputError(f"Expected {MOD_NAME} with its original files/ and mod.json.")
     trees = {"xbox": retail, "mod": tree_index(mod)}
     bad = []
     for ref, want in recipe["inputs"].items():
@@ -743,7 +772,23 @@ def apply_files(args, say, recipe, out, work, partial):
                          + "\n    ".join(bad[:10]) + ("\n    ..." if len(bad) > 10 else ""))
 
     # 2. transcode on this machine (the slow part; the emitters run side by side)
-    roots = [canonical_xbox(xbox, retail, recipe["files"], work), mod, gc, work]
+    with open(os.path.join(work, "f75.json"), "x", encoding="utf-8") as fh:
+        json.dump(recipe["f75"], fh)
+    mod_names = [r[4:] for r in recipe["inputs"] if r.startswith("mod:")]
+    allowed = {r.lower() for r in mod_names}
+    for rel, path in trees["mod"].items():
+        if rel not in allowed and rel.endswith((".hip", ".hop", ".bik")) and os.path.getsize(path):
+            raise InputError(f"Unexpected file in {MOD_NAME}: {rel}. Use a fresh extraction.")
+    # The normal space budget includes one copy of the Xbox disc.
+    mod = canonical_tree(mod, trees["mod"], mod_names, work, "mod",
+                         reserve=sum(e["size"] for e in recipe["files"]))
+    xbox = canonical_tree(xbox, retail, (e["rel"] for e in recipe["files"]), work, "canonical")
+    roots = [xbox, mod, work]
+    required = {ref.split("/", 1)[0] for ref in recipe["inputs"] if ref.startswith("emit:")}
+    if "emit:xmv" in required:
+        tool("ffmpeg")
+        tool("ffprobe")
+    xdelta = tool("xdelta3")
     say("[3/5] Converting textures, sound, models, cutscenes, text and video (a few minutes)")
     emit_root = os.path.join(work, "emit")
     with child_batch() as start:
@@ -754,9 +799,12 @@ def apply_files(args, say, recipe, out, work, partial):
         logs = os.path.join(work, "logs") if args.keep_work else "retry with --keep-work for logs"
         if wait_converter(launch("scan")):
             raise RuntimeError(f"scan failed - {logs}")
-        procs = {d: launch(d, "--emit", os.path.join(emit_root, d)) for d in EMITS}
+        procs = {d: launch(d, "--emit", os.path.join(emit_root, d)) for d in EMITS if "emit:" + d in required}
         for d, proc in procs.items():
             rc = wait_converter(proc)
+            if rc and d == "xmv":
+                raise RuntimeError("Video conversion failed. Check that FFmpeg and ffprobe support Bink "
+                                   f"and WMV2. Try FFmpeg 7.1.1 or the Windows installer. Logs: {logs}")
             if rc:
                 raise RuntimeError(f"{d} failed (exit {rc}) - {logs}")
             say(f"  {d:6} done")
@@ -765,7 +813,6 @@ def apply_files(args, say, recipe, out, work, partial):
 
     # 3. rebuild every file
     say("[4/5] Building the Xbox files")
-    xdelta = tool("xdelta3")
     files = recipe["files"]
     done = [0]
 
@@ -798,6 +845,8 @@ def apply_files(args, say, recipe, out, work, partial):
         errs = [r for r in ex.map(lambda ie: one(*ie), enumerate(files)) if r]
     if errs:
         raise RuntimeError("Some files did not rebuild correctly:\n    " + "\n    ".join(errs[:10]))
+    if os.path.lexists(out):
+        raise InputError(f"{out} already exists - pick a new output folder")
     os.rename(partial, out)
     say(f"  {len(files)} files verified (sha1)")
 
@@ -818,6 +867,8 @@ def selftest_release():
     if FROZEN:
         for name in hport.TOOL_SHA1:
             tool(name)
+    elif HERE == hport.WORKDIR:
+        assert PATCH_DEFAULT == os.path.join(HERE, "patch")
     else:
         assert PATCH_DEFAULT == os.path.join(os.path.dirname(HERE), "release", "patch")
     header = b"GQPE78" + bytes(22) + b"\xc2\x33\x9f\x3d"
@@ -837,6 +888,10 @@ def selftest_release():
         rejected(RuntimeError, "emit:sound/b", check_emits, emits, tmp)
         (root / "sound/b").write_bytes(b"abc")
         check_emits(emits, tmp)
+        (root / "xmv").mkdir()
+        (root / "xmv/logo.xmv").write_bytes(b"other encoder")
+        rejected(RuntimeError, "FFmpeg produced a different movie", check_emits,
+                 {"inputs": {"emit:xmv/logo.xmv": sha}}, tmp)
         rejected(ValueError, "pinned ffmpeg", hport.pinned_tool, "ffmpeg", root / "geom/a")
 
         for name in EMITS[:-1]:
@@ -871,9 +926,18 @@ def selftest_release():
         files[-1]["delta"] = "0279.vcdiff"
         delta = root / "deltas/0279.vcdiff"
         delta.write_bytes(b"abc")
-        recipe = dict(RECIPE_HEADER, inputs=inputs, files=files, deltas={delta.name: sha})
+        f75 = dict(text=[], rwtx=[], modl=[], sound=[])
+        sample = ["boot.HIP", 123, "font.hip"]
+        archives = {"mod:boot.HIP": sha, "xbox:font.HIP": sha}
+        check_f75(dict(f75, text=[sample]), archives)
+        for rows in ([sample, sample], [sample + ["payload"]], [["boot.HIP", -1, "font.hip"]],
+                     [["boot.HIP", True, "font.hip"]], [["boot.HIP", 123, "../font.hip"]]):
+            rejected(InputError, "f75", check_f75, dict(f75, text=rows), archives)
+        recipe = dict(RECIPE_HEADER, inputs=inputs, files=files, deltas={delta.name: sha},
+                      f75=f75, xiso_sha256=XISO_SHA256)
         path = root / "recipe.json"
-        for key in ("format", "version", "title", "tools", "gc_id", "gc_revision"):
+        assert PATCH_FORMAT == 3 and not any(key.startswith("gc_") for key in recipe)
+        for key in ("format", "version", "title", "tools", "f75"):
             path.write_text(json.dumps(dict(recipe, **{key: None})), encoding="utf-8")
             rejected(InputError, key, read_recipe, tmp)
         del inputs["mod:fmv/0.bik"]
@@ -887,7 +951,7 @@ def selftest_release():
         rejected(InputError, "damaged delta", read_recipe, tmp)
         delta.unlink()
         rejected(InputError, "missing or unexpected delta", read_recipe, tmp)
-    print("selftest: disc, Binks, emitter mismatch, pins, recipe, manifest and deltas passed")
+    print("selftest: maintainer disc, Binks, encoder mismatch, pins, v3 recipe, F75 and deltas passed")
 
 
 def selftest_paths():
@@ -925,7 +989,7 @@ def selftest_paths():
             files = [dict(rel=r, size=3, sha1="a9993e364706816aba3e25717850c26c9cd0d89d")
                      for r in ("boot.HIP", "hb/hb01.HIP")]
             with workspace(out, [src], False, print) as work:
-                view = canonical_xbox(str(src), tree_index(src), files, work)
+                view = canonical_tree(str(src), tree_index(src), (e["rel"] for e in files), work, "canonical")
                 verify_folder(view, files)
                 assert name in os.listdir(src) and "HB" in os.listdir(src)
         try:
@@ -995,7 +1059,6 @@ def main():
     ap.add_argument("command", nargs="?", default="apply", choices=["apply", "build"])
     ap.add_argument("--xbox", help="Xbox game: folder, Redump ISO or XISO")
     ap.add_argument("--deluxe", help=f"{MOD_NAME} release folder (files/ + mod.json)")
-    ap.add_argument("--gc-iso", help="GameCube disc, retail, GQPE78 rev 0, plain .iso")
     ap.add_argument("--out", help="output folder (apply) / patch folder (build)")
     ap.add_argument("--xiso", action="store_true", help="also pack an XISO image")
     ap.add_argument("--xiso-only", action="store_true",
@@ -1009,7 +1072,7 @@ def main():
     args = ap.parse_args(argv)
     if args.selftest:
         return selftest()
-    if args.xiso_only and (args.command != "apply" or args.xbox or args.deluxe or args.gc_iso):
+    if args.xiso_only and (args.command != "apply" or args.xbox or args.deluxe):
         ap.error("--xiso-only takes an existing --out folder without game inputs")
     if args.command == "build":
         args.out = args.out or PATCH_DEFAULT
@@ -1027,13 +1090,12 @@ def main():
         print(f"{TITLE}\n\nDrag a file or folder into this window, then press Enter.\n")
         args.xbox = ask("1) Xbox game (folder, ISO or XISO): ")
         args.deluxe = ask(f"2) {MOD_NAME} folder (the one with files/ and mod.json): ")
-        args.gc_iso = ask("3) Original GameCube .iso (GQPE78, without the mod): ")
         default_out = os.path.join(os.path.dirname(sys.executable if FROZEN else HERE),
                                    "BFBB DELUXE Xbox")
-        args.out = ask(f"4) Output folder [{default_out}]: ") or default_out
-        args.xiso = ask("5) Also create an XISO image? [y/N]: ").lower().startswith("y")
+        args.out = ask(f"3) Output folder [{default_out}]: ") or default_out
+        args.xiso = ask("4) Also create an XISO image? [y/N]: ").lower().startswith("y")
         print()
-    required = ("out",) if args.xiso_only else ("xbox", "deluxe", "gc_iso", "out")
+    required = ("out",) if args.xiso_only else ("xbox", "deluxe", "out")
     missing = [f for f in required if not getattr(args, f)]
     rc = EXIT["input"]
     if missing:

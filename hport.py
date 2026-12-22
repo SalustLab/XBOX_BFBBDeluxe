@@ -45,6 +45,9 @@ GC_ISO = (os.getenv("BFBB_GC_ISO") or
           r"E:\Downloads\GAMECUBE Nickelodeon SpongeBob SquarePants in - Battle for Bikini Bottom "
           r"(USA)\Nickelodeon SpongeBob SquarePants in - Battle for Bikini Bottom (USA).iso")
 
+# Set by the patcher in each child, after checking the player's input hashes.
+PLAYER_F75 = None
+
 # Phase 1 (convert). Output and the driver live under WORKDIR, never under GAME_ROOT:
 # walk_archives would otherwise index converted output as a third tree.
 OUTDIR = os.path.join(WORKDIR, "out")
@@ -1527,17 +1530,24 @@ def rb03_stock_sounds(data):
         return {e["id"]: (e["name"], payload(archive, e["off"], e["size"]))
                 for e in parse_ahdr(archive) if e["type"] == "SND " and e["id"] in RB03_STOCK_SND}
 
-    gc = gc_iso_read(RB03_HOP)
-    if not gc:
-        raise ValueError(f"missing GameCube original: {RB03_HOP}")
+    mod = sounds(data)
+    if PLAYER_F75 is None:
+        gc = gc_iso_read(RB03_HOP)
+        if not gc:
+            raise ValueError(f"missing GameCube original: {RB03_HOP}")
+        original = sounds(gc)
+        eligible = {sid for sid in mod if mod[sid] == original.get(sid)}
+    else:
+        eligible = {sid for rel, sid, src in PLAYER_F75["sound"]
+                    if rel == RB03_HOP and src == RB03_HOP.lower()}
     with open(os.path.join(GAME_ROOT, RB03_HOP), "rb") as fh:
         xb = fh.read()
-    mod, original, retail = sounds(data), sounds(gc), sounds(xb)
+    retail = sounds(xb)
     rows = sndi_rows_by_id(xb)
     described = sndi_rows_by_id(data)
     restored = {}
     for sid in RB03_STOCK_SND:
-        if sid in described or sid not in mod or not mod[sid][1] or mod[sid] != original.get(sid):
+        if sid in described or sid not in mod or not mod[sid][1] or sid not in eligible:
             continue
         name, pcm = retail.get(sid, (None, None))
         row = rows.get(sid)
@@ -6271,7 +6281,7 @@ def movie_to_xmv(src, ffmpeg, ffprobe):
     v = next(s for s in streams if s["codec_type"] == "video")
     a = next((s for s in streams if s["codec_type"] == "audio"), None)
     fps = Fraction(v["r_frame_rate"])
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(dir=WORKDIR if PLAYER_F75 is not None else None) as tmp:
         avi = os.path.join(tmp, "v.avi")
         subprocess.run([ffmpeg, "-v", "error", "-y", "-i", src, "-an", "-fps_mode", "passthrough",
                         "-c:v", "wmv2", "-q:v", str(XMV_QUALITY), "-g", str(XMV_GOP), "-f", "avi", avi],
@@ -7809,7 +7819,8 @@ def selftest():
     # out/ holds IP's TEXT where nothing changes and `text --emit`'s where something does:
     # one writer must reproduce both - the source's characters, or F75's Xbox original,
     # expanded or not.
-    psubs, _pcensus, _prefused = platform_texts()
+    text_ids = []
+    psubs, _pcensus, _prefused = platform_texts(ids=text_ids)
     oe = {e["id"]: e for e in parse_ahdr(out)}
     se = [e for e in parse_ahdr(src) if e["type"] == "TEXT"]
     same = inlined = xboxed = 0
@@ -7869,7 +7880,8 @@ def selftest():
     # F75 for RWTX: the button art (same size, decoded far from the GameCube's) leaves as the
     # Xbox original; the same art (rope, error 9.6) keeps its transcode; the talk glyph's
     # Btn_gc_r leaves as retail's Btn_xb_r, byte for byte (its asset name is the model's).
-    tsubs, tcensus, _between = platform_textures(["font.HIP", "boot.HIP"])
+    texture_ids = []
+    tsubs, tcensus, _between = platform_textures(["font.HIP", "boot.HIP"], ids=texture_ids)
     with open(os.path.join(GAME_ROOT, "font.HIP"), "rb") as fh:
         xrw = rwtx_of(fh.read(), "<")
     with open(os.path.join(GAME_ROOT, "boot.HIP"), "rb") as fh:
@@ -7884,7 +7896,8 @@ def selftest():
     bad += 0 if ok else 1
     # F75: the talk glyph's model is platform content too - the GameCube's shape is its art's
     # (a half disc) - so it leaves as retail's, naming the texture by the mod's asset name.
-    msubs = platform_models(["boot.HIP"])
+    model_ids = []
+    msubs = platform_models(["boot.HIP"], ids=model_ids)
     with open(os.path.join(GAME_ROOT, "boot.HIP"), "rb") as fh:
         xd = fh.read()
     xm = {e["name"]: payload(xd, e["off"], e["size"]) for e in parse_ahdr(xd) if e["type"] == "MODL"}
@@ -7893,6 +7906,20 @@ def selftest():
           and ("boot.HIP", mboot["fx_glyph_talkother"]) in msubs and len(msubs) == 2)
     print(f"  [{'ok' if ok else 'FAIL'}] platform MODL, boot.HIP: fx_glyph_talk and talkother as retail's, "
           f"their texture named Btn_gc_r")
+    bad += 0 if ok else 1
+
+    # Replay the maintainer's decisions without the disc. Includes the worded
+    # definitions, whose Xbox bytes feed other TEXTs but never leave on their own.
+    global PLAYER_F75
+    PLAYER_F75 = {"text": text_ids, "rwtx": texture_ids, "modl": model_ids,
+                  "sound": [[RB03_HOP, sid, RB03_HOP.lower()] for sid in RB03_STOCK_SND]}
+    try:
+        ok = (platform_texts()[0] == psubs and platform_textures(["font.HIP", "boot.HIP"])[0] == tsubs
+              and platform_models(["boot.HIP"]) == msubs
+              and set(rb03_stock_sounds(_ram(MOD_ROOT, RB03_HOP)[0])) == set(RB03_STOCK_SND))
+    finally:
+        PLAYER_F75 = None
+    print(f"  [{'ok' if ok else 'FAIL'}] Player F75: TEXT, RWTX, MODL and RB03 from identifiers alone")
     bad += 0 if ok else 1
 
     # Phase 3 item 4b: the XMV container, read and rebuilt from its parts alone - every
@@ -8471,6 +8498,8 @@ def gc_iso_archives():
     disc header's FST offset at 0x424; 12-byte entries, flag byte + name offset, a directory's
     third word its end index)."""
     global _GC_ISO_FST
+    if PLAYER_F75 is not None:
+        raise ValueError("GameCube disc access is disabled in the player patcher")
     if _GC_ISO_FST is None:
         with open(GC_ISO, "rb") as fh:
             fst_off, fst_size = struct.unpack_from(">II", fh.read(0x440), 0x424)
@@ -8552,20 +8581,41 @@ def platform_original(gc, xb, rel, name, value, xname=None):
     return (None, "same") if x == value else (x, "xbox-original")
 
 
-def _original_trees(rels, kind):
-    """The GameCube and Xbox originals as {rel: {name: value}} of one kind of asset, over
-    rels (None: every archive of both). kind(data, en) -> {name: value}."""
+def _platform_lookup(group, rels, kind, ids):
+    """Select originals from the discs, or replay the recipe against Xbox alone.
+    Donors are keys in the Xbox index. No filename from the recipe is opened."""
     want = None if rels is None else {r.lower() for r in rels}
     gc = {}
-    for rel in gc_iso_archives():
-        if want is None or rel.lower() in want:
-            gc[rel.lower()] = kind(gc_iso_read(rel), ">")
+    if PLAYER_F75 is None:
+        for rel in gc_iso_archives():
+            if want is None or rel.lower() in want:
+                gc[rel.lower()] = kind(gc_iso_read(rel), ">")
+    else:
+        donors = {(rel, aid): src for rel, aid, src in PLAYER_F75[group]}
+        want = set(donors.values())
     xb = {}
     for p, rel in walk_archives(GAME_ROOT, NOT_GAME):
         if want is None or rel.lower() in want:
             with open(p, "rb") as fh:
                 xb[rel.lower()] = kind(fh.read(), "<")
-    return gc, xb
+
+    def lookup(rel, e, value, xname=None):
+        if PLAYER_F75 is None:
+            return platform_original(gc, xb, rel, e["name"], value, xname)
+        src = donors.get((rel, e["id"]))
+        if src is None:
+            return None, "kept"
+        return xb[src][xname or e["name"]], "xbox-original"
+
+    def record(rel, e, x, xname=None):
+        if ids is not None:
+            # Multiple versions exist on Xbox. Record a deterministic archive
+            # carrying the exact selected version, even for mod-only scenes.
+            name = xname or e["name"]
+            src = min(r for r in xb if xb[r].get(name) == x)
+            ids.append([rel, e["id"], src])
+
+    return lookup, record
 
 
 # F75: retail Xbox's low-space message includes blacktext, absent from DELUXE.
@@ -8578,13 +8628,13 @@ AUTOSAVE_XBOX = (b"{red=.42}{blue=0}{green=.13}Autosave failed!{~:c}{n}"
                  b"{red=0}{blue=0}{green=0.2}Options{~:c} in the Pause Menu to enable autosave again.")
 
 
-def platform_texts(rels=None):
+def platform_texts(rels=None, *, ids=None):
     """F75 for TEXT. ({(rel, assetID): the Xbox original's characters}, census Counter,
     [(rel, name, why) refused]) over the mod's rels (None: all). Selected: the mod's
     characters are its GameCube original's, and the Xbox original's differ. Refused: an
     original that is ambiguous by name, or an Xbox original including a TEXT the mod
     defines nowhere (it would draw empty, F71's class)."""
-    gc, xb = _original_trees(rels, texts_of)
+    lookup, record = _platform_lookup("text", rels, texts_of, ids)
     mod = {}
     for p, rel in walk_archives(MOD_ROOT):
         if rels is None or rel in rels:
@@ -8600,16 +8650,18 @@ def platform_texts(rels=None):
     for rel, es in sorted(mod.items()):
         for e, s in es:
             included.update(m.decode("latin-1") for m in include.findall(s))
-            x, why = platform_original(gc, xb, rel, e["name"], s)
+            x, why = lookup(rel, e, s)
             if x is None:
                 census[why] += 1
                 continue
+            original = x
             if (rel, e["id"]) == AUTOSAVE_FAILED:
                 x = AUTOSAVE_XBOX
             missing = {m.decode("latin-1") for m in re.findall(rb"\{i:([^}]*)\}", x)} - defined
             if missing:
                 refused.append((rel, e["name"], "includes " + ", ".join(sorted(missing))))
                 continue
+            record(rel, e, original)
             subs[(rel, e["id"], e["name"])] = x
             if words(x) != words(s):
                 worded[e["name"]].add(x)
@@ -8652,13 +8704,13 @@ def models_of(data, en):
             for e in parse_ahdr(data) if e["type"] == "MODL"}
 
 
-def platform_models(rels=None):
+def platform_models(rels=None, *, ids=None):
     """F75 for MODL: {(rel, assetID): the Xbox original's payload} for each model the mod
     ships as its GameCube original that names a PLATFORM_PAIRS texture - its shape is that
     art's (the talk glyph: a half disc on GameCube) - with the Xbox texture's name in it
     swapped for the mod's asset name (same length), which is how a model finds its texture."""
     refs = {g[:-4].encode(): x[:-4].encode() for g, x in PLATFORM_PAIRS.items()}
-    gc, xb = _original_trees(rels, models_of)
+    lookup, record = _platform_lookup("modl", rels, models_of, ids)
     subs = {}
     for p, rel in walk_archives(MOD_ROOT):
         if rels is not None and rel not in rels:
@@ -8673,18 +8725,19 @@ def platform_models(rels=None):
             if len(pair) != 1:
                 continue
             g, xname = pair[0]
-            x, _why = platform_original(gc, xb, rel, e["name"], raw)
+            x, _why = lookup(rel, e, raw)
             if x is not None and x.count(xname) == 1 and len(g) == len(xname):
+                record(rel, e, x)
                 subs[(rel, e["id"])] = x.replace(xname, g)
     return subs
 
 
-def platform_textures(rels=None):
+def platform_textures(rels=None, *, ids=None):
     """F75 for RWTX. ({(rel, assetID): the Xbox original's payload}, census Counter,
     [(rel, name, error) between the thresholds]) over the mod's rels (None: all). Selected:
     the mod's payload is its GameCube original's and the Xbox original is other art - the
     same size, decoded `rgba_error` above PLATFORM_ART_ERR - or a PLATFORM_PAIRS name."""
-    gc, xb = _original_trees(rels, rwtx_of)
+    lookup, record = _platform_lookup("rwtx", rels, rwtx_of, ids)
     subs, census, between, errs = {}, Counter(), [], {}
     for p, rel in walk_archives(MOD_ROOT):
         if rels is not None and rel not in rels:
@@ -8696,11 +8749,12 @@ def platform_textures(rels=None):
                 continue
             raw = payload(d, e["off"], e["size"])
             pair = PLATFORM_PAIRS.get(e["name"])
-            x, why = platform_original(gc, xb, rel, e["name"], raw, pair)
+            x, why = lookup(rel, e, raw, pair)
             if x is None:
                 census[why] += 1
                 continue
             if pair:
+                record(rel, e, x, pair)
                 subs[(rel, e["id"])] = x
                 census["xbox-original"] += 1
                 continue
@@ -8714,6 +8768,7 @@ def platform_textures(rels=None):
             if isinstance(err, str) or err is None:
                 census[err or "invisible"] += 1
             elif err > PLATFORM_ART_ERR:
+                record(rel, e, x)
                 subs[(rel, e["id"])] = x
                 census["xbox-original"] += 1
             elif err > PLATFORM_ART_SAME:
@@ -8722,6 +8777,19 @@ def platform_textures(rels=None):
             else:
                 census["same-art"] += 1
     return subs, census, between
+
+
+def f75_ids():
+    """Maintainer only. [mod archive, asset ID, Xbox archive] per proven choice."""
+    if PLAYER_F75 is not None:
+        raise ValueError("cannot derive F75 identifiers in the player patcher")
+    ids = {"text": [], "rwtx": [], "modl": [], "sound": []}
+    platform_texts(ids=ids["text"])
+    platform_textures(ids=ids["rwtx"])
+    platform_models(ids=ids["modl"])
+    with open(os.path.join(MOD_ROOT, RB03_HOP), "rb") as fh:
+        ids["sound"] = [[RB03_HOP, sid, RB03_HOP.lower()] for sid in rb03_stock_sounds(fh.read())]
+    return {group: sorted(rows) for group, rows in ids.items()}
 
 
 # ------------------------------------------------------------------ package
@@ -9334,8 +9402,9 @@ def main():
                "package": (PACKAGE_DIR, PACKAGE_DIR + ".new")}
     extra = [getattr(args, flag) for flag in takes.get(args.verb, "").split()
              if flag in ("emit", "tsv") and getattr(args, flag)]
+    inputs = (GAME_ROOT, MOD_ROOT) if PLAYER_F75 is not None else (GAME_ROOT, MOD_ROOT, GC_ISO)
     for dest in (*outputs.get(args.verb, ()), *extra):
-        for src in (GAME_ROOT, MOD_ROOT, GC_ISO):
+        for src in inputs:
             if paths_overlap(dest, src):
                 ap.error(f"output {dest} overlaps input {src}")
 
