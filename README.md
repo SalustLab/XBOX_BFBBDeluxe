@@ -13,7 +13,7 @@
   <a href="CHANGELOG.md"><img src="docs/badges/deluxe.svg" alt="DELUXE: 1.2.3"></a>
   <a href="#playing-the-game"><img src="docs/badges/platform.svg" alt="platform: original Xbox"></a>
   <a href="#requirements"><img src="docs/badges/region.svg" alt="region: USA"></a>
-  <a href="#installation"><img src="docs/badges/patcher.svg" alt="patcher: Windows x64"></a>
+  <a href="#installation"><img src="docs/badges/patcher.svg" alt="patcher: Windows, Linux and macOS"></a>
   <img src="docs/badges/game-files.svg" alt="game files: none included">
   <a href="#legal"><img src="docs/badges/license.svg" alt="license: GPL-3.0"></a>
 </p>
@@ -31,7 +31,7 @@
 ---
 
 **Gravity created all DELUXE content**, including the new levels, challenges and gameplay changes.
-SalustLab developed the Xbox conversion tools, runtime fixes and Windows patcher for
+SalustLab developed the Xbox conversion tools, runtime fixes and installer for
 *SpongeBob SquarePants: Battle for Bikini Bottom*.
 
 > **Testing status** — Targeted automated tests in xemu covered all six fixes in DELUXE 1.2.3
@@ -39,37 +39,71 @@ SalustLab developed the Xbox conversion tools, runtime fixes and Windows patcher
 
 ## Requirements
 
-Use **Windows 10 or 11 (64-bit)** with about **11 GB free** during conversion.
-The finished game folder occupies **2.82 GB (2.63 GiB)**. Allow the same amount again
-if you keep the XISO.
-
-The patcher builds the game locally from three inputs you supply. It leaves the originals untouched.
+You need **two inputs** and about **11 GB free** during installation. The finished game
+takes **2.82 GB (2.63 GiB)**. Allow the same amount again if you keep the XISO.
 
 | Input | Required version | What to select |
 |---|---|---|
 | Xbox game | USA retail | The folder containing `default.xbe`, a Redump `.iso` or an XISO |
 | Gravity's mod | DELUXE **1.2.3** | The extracted folder containing both `files/` and `mod.json` |
-| GameCube game | USA, `GQPE78`, revision 0 | A plain `.iso` of the original disc, with no mod applied |
 
-**Why the GameCube disc?** Some files in DELUXE still contain the original GameCube assets.
-The patcher compares them with the disc to identify where it can use Xbox button prompts
-and system text without replacing Gravity's changes.
-
-For a GameCube dump in `.rvz`, `.gcz` or `.ciso` format, right-click the game in Dolphin,
-choose **Convert File…** and select **ISO**.
+**You don't need a GameCube disc or ISO.** The installer reads your originals and writes
+the Xbox version to a new folder.
 
 ## Installation
 
-1. Extract the entire `SalustLab-BFBB-DELUXE-Xbox-1.2.3.zip` archive. Keep `patch/` beside the executable.
-2. Open **`SalustLab-BFBB-DELUXE-Xbox-Patcher.exe`**.
-3. Drag each input into the window when prompted and press **Enter**. Start with the Xbox game,
-   then the DELUXE folder, then the GameCube ISO.
-4. Choose a **new output folder** outside the input folders. Answer **Y** to create an XISO for xemu.
-5. Wait for **Done**. Conversion usually takes 5–10 minutes, depending on your CPU.
+Extract the entire ZIP and keep `patch/` beside the installer.
 
-The patcher checks all **280 output files** against the release checksums. If you request an XISO,
-it also reads back and verifies every file in the image. If an input fails verification,
-check the file named in the error against the required region, revision and mod version above.
+- **Windows 10 or 11 (x64)** — Open **`SalustLab-BFBB-DELUXE-Xbox-Patcher.exe`**.
+  The Windows ZIP includes all the tools.
+- **Linux or macOS** — Open a terminal in the extracted folder. Follow the
+  [tool setup](#linux-and-macos) below, then run **`python3 salustlab_patcher.py`**.
+
+1. Choose **Folder…** or **ISO / XISO…** for your Xbox game.
+2. Select the DELUXE folder. If you can see `mod.json` inside it, you're at the right level.
+3. Choose a **new output folder** outside the game, mod and patch folders. **Choose parent…**
+   suggests a folder named `BFBB DELUXE Xbox`. You can edit the name.
+4. Tick **Also create an XISO image for xemu** if you want a disc image.
+5. Select **Build Xbox game**. Keep the installer open until it says **Done**.
+
+The installer checks all **280 files**. For an XISO, it also reads back all 280 files
+and checks the SHA256 of the entire image. If packing fails, [retry with the verified
+folder](#command-line). You can keep using the folder on your Xbox.
+
+### Linux and macOS
+
+Use **Python 3.10 or later**. The installer uses Tk for its window. Over SSH or without
+Tk or a usable display it prompts in the terminal. Use `--cli` to choose prompts yourself.
+
+You need `xdelta3` with LZMA support, `ffmpeg` and `ffprobe` on your `PATH`.
+For XISO output, use a volume with hard-link support (such as ext4 or APFS) and add **xdvdfs 0.8.3**. These commands assume you have Cargo installed
+for the optional XISO step.
+
+**Ubuntu 24.04**
+
+```sh
+sudo apt install python3 python3-tk xdelta3 ffmpeg
+cargo install --locked --version 0.8.3 xdvdfs-cli
+python3 salustlab_patcher.py
+```
+
+**macOS with Homebrew**
+
+```sh
+brew install python ffmpeg xdelta
+cargo install --locked --version 0.8.3 xdvdfs-cli
+python3 salustlab_patcher.py
+```
+
+If you want the window on macOS, use a Python distribution with Tk or install the
+Homebrew `python-tk` package matching your Python version.
+
+**Video compatibility.** The reference build uses FFmpeg 7.1.1. A different encoder
+build or CPU can change the video or audio bytes. The installer checks all ten converted
+movies before assembling the game. If it reports a different movie, point
+`BFBB_FFMPEG` at a 7.1.1 directory containing `bin/ffmpeg` and `bin/ffprobe`, or run
+the bundled Windows installer. The Linux x86-64 test with 7.1.1 reproduced all ten
+movies. The full game has yet to be verified on macOS.
 
 ### Playing the game
 
@@ -86,23 +120,34 @@ Replace the example paths with your own.
 ```bat
 SalustLab-BFBB-DELUXE-Xbox-Patcher.exe --xbox "D:\Games\BFBB Xbox" ^
     --deluxe "D:\Mods\Battle for Bikini Bottom DELUXE [1.2.3]" ^
-    --gc-iso "D:\Discs\BFBB GameCube.iso" --out "D:\Games\BFBB DELUXE Xbox" --xiso
+    --out "D:\Games\BFBB DELUXE Xbox" --xiso
 ```
 
 | Option | Purpose |
 |---|---|
 | `--xbox` | Path to the retail Xbox folder or disc image |
 | `--deluxe` | Path to the DELUXE 1.2.3 folder containing `mod.json` |
-| `--gc-iso` | Path to the unmodified GameCube ISO |
+| `--cli` | Ask for missing paths in the terminal |
+| `--patch` | Use another matching `patch/` folder |
+| `--keep-work` | Keep temporary files and conversion logs for troubleshooting |
+| `--selftest` | Check the installer without game files |
 | `--out` | Destination for the Xbox game folder |
 | `--xiso` | Also pack an XISO beside the game folder. Omit this for a folder-only build. |
 | `--xiso-only` | Recheck an existing output folder and retry just the XISO step |
 
 If packing fails after the game folder has been verified, keep the folder and run the following
-command without the three input paths. Move any existing image with the same name first.
+command without either input. Move any existing image with the same name first.
 
 ```bat
 SalustLab-BFBB-DELUXE-Xbox-Patcher.exe --out "D:\Games\BFBB DELUXE Xbox" --xiso-only
+```
+
+On Linux and macOS the same options work with the Python script.
+
+```sh
+python3 salustlab_patcher.py --xbox "$HOME/Games/BFBB.iso" \
+    --deluxe "$HOME/Mods/Battle for Bikini Bottom DELUXE [1.2.3]" \
+    --out "$HOME/Games/BFBB DELUXE Xbox" --xiso
 ```
 
 ## Release highlights
@@ -146,24 +191,15 @@ such as sound bank unloading.
 
 ### Running the patcher from source
 
-Use Python 3, the matching 1.2.3 source tree and the extracted release ZIP.
-Place the four pinned binaries in `patcher\bin\` in the source tree.
+The ZIP includes `salustlab_patcher.py` and `hport.py`. The script finds `patch/` next to
+them. From a repository checkout, run `python3 patcher/salustlab_patcher.py` instead.
+It looks in `release/patch/` or accepts `--patch` with the path to the extracted patch.
+Use the same command-line options as above.
 
-| Tool | Files |
-|---|---|
-| xdelta3 | `xdelta3.exe` |
-| xdvdfs | `xdvdfs.exe` |
-| FFmpeg | `ffmpeg.exe` and `ffprobe.exe` |
-
-Run from the repository root. Set `--patch` to the extracted **patch** directory containing
-`recipe.json` and `deltas\`. The patcher verifies the tool hashes against the release recipe.
-
-```bat
-python patcher\salustlab_patcher.py ^
-    --patch "D:\Downloads\SalustLab-BFBB-DELUXE-Xbox-1.2.3\patch" ^
-    --xbox "D:\Games\BFBB Xbox" --deluxe "D:\Mods\Battle for Bikini Bottom DELUXE [1.2.3]" ^
-    --gc-iso "D:\Discs\BFBB GameCube.iso" --out "D:\Games\BFBB DELUXE Xbox" --xiso
-```
+On Windows the executable includes the tools. For a Python run on Windows, put the
+matching `xdelta3.exe`, `xdvdfs.exe`, `ffmpeg.exe` and `ffprobe.exe` in a `bin/` folder
+beside `salustlab_patcher.py` (`patcher/bin/` in a checkout). The patcher checks their hashes.
+On Linux and macOS use the native tools described [above](#linux-and-macos).
 
 ## Documentation
 
@@ -180,17 +216,17 @@ python patcher\salustlab_patcher.py ^
 - **Heavy Iron Studios** developed the original game, published by **THQ**.
 - **igorseabra4** developed **Industrial Park**, whose library handles archive conversion.
 - **Heavy Iron Modding** documented the game's file formats.
-- **xdelta3** (Apache-2.0), **xdvdfs** (MIT) and **FFmpeg** (LGPL/GPL) provide delta patching,
-  disc image packing and video encoding. Their licences are in `licenses/` in the release ZIP.
+- [xdelta3 3.1.0](https://github.com/jmacd/xdelta-gpl/blob/v3.1.0/xdelta3/xdelta3.h) (GPL-2.0-or-later), **xdvdfs** (MIT) and **FFmpeg** (LGPL/GPL) provide delta patching,
+  disc image packing and video encoding. Their licences are in `licenses/` in the Windows ZIP.
 
 ## Legal
 
 This unofficial fan project has no affiliation with or endorsement from Nickelodeon, THQ Nordic,
 Heavy Iron Studios, Microsoft, Nintendo or Gravity. The distribution contains no game or mod data.
-You must supply legally obtained copies of both games and DELUXE.
+You must supply legally obtained copies of the Xbox game and DELUXE.
 
 The port and patcher code is licensed under **GPL-3.0**. See `LICENSE` in the repository
-or `licenses/SalustLab-patcher-GPL-3.0.txt` in the release ZIP.
+or `licenses/SalustLab-patcher-GPL-3.0.txt` in the Windows ZIP.
 
 ## Support
 
