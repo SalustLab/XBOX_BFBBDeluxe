@@ -7612,12 +7612,31 @@ def selftest():
     bad += selftest_tool_failures()
     bad += selftest_powerup_links()
     bad += selftest_deluxe_123()
+    # F92: only the existing gold card row changes in the packaged archive.
+    with open(os.path.join(OUTDIR, "boot.HIP"), "rb") as fh:
+        boot = fh.read()
+    patched = boot_card_cull(boot)
+    changes = [i for i, (a, b) in enumerate(zip(boot, patched)) if a != b]
+    ok = (len(boot) == len(patched) and len(changes) == 1
+          and boot[changes[0]] == 0x42 and patched[changes[0]] == 0x62
+          and patched[changes[0]-8:changes[0]+4] == bytes.fromhex("16a9fbd2 ffffffff 62009900"))
+    try:
+        boot_card_cull(patched)
+        ok = False
+    except ValueError:
+        pass
+    print(f"  [{'ok' if ok else 'FAIL'}] F92 GL03 gold card: package changes only CullMode")
+    bad += not ok
     # F69, F70: the package's xbe is retail's with XAPI's media check made a jmp (or it leaves
     # for the dashboard on any disc nothing authenticates) and zUIFont's SetText/Visible
     # reading its text id as the param's bits, as the GameCube does (or every SetText blanks).
     with open(os.path.join(GAME_ROOT, "default.xbe"), "rb") as fh:
         raw = fh.read()
     got = xbe_patch(raw)
+    # F93: use the executable read back from the physical Xbox as the reference.
+    ok = hashlib.sha256(got).hexdigest() == "f41c611a0ff895ffcd8f6394f503b17f473c3dc21f17f364e1dbb1271a92d989"
+    print(f"  [{'ok' if ok else 'FAIL'}] F93 SM05 particle fog: matches hardware-tested XBE")
+    bad += not ok
     diff = [i for i in range(len(raw)) if raw[i] != got[i]] if len(got) == len(raw) else None
     cave = [i for i in range(0xA24, 0x1000) if got[i]]
     want = [0x108, 0x109, *cave, *range(0x8B47, 0x8B5F), *range(0x91A9, 0x91B0), *range(0x3744B, 0x37451),
@@ -7625,7 +7644,8 @@ def selftest():
             *range(0xF4380, 0xF4387), *range(0xF4670, 0xF4678), *range(0x16359C, 0x1635A1), *range(0x100E35, 0x100E3A),
             *range(0x2291, 0x2295), 0x16325D, 0x16325E, *range(0x266990, 0x266993),
             *range(0x130057, 0x13005D), *range(0x130071, 0x130076), *range(0xB5C66, 0xB5C6E), *range(0x9B983, 0x9B98B),
-            *range(0x1B5EF, 0x1B5F5), *range(0x3E230, 0x3E267), *range(0x1065F0, 0x1065F4)]
+            *range(0x1B5EF, 0x1B5F5), *range(0x3E230, 0x3E267), *range(0x1065F0, 0x1065F4),
+            *range(0xF8E59, 0xF8E5D)]
     ok = (diff == sorted(want) and (raw[0x1A747A], got[0x1A747A]) == (0x7D, 0xEB)
           and got[0x10674D:0x106754] == got[0x1067A6:0x1067AD] == bytes.fromhex("8b009090909090"))
     try:
@@ -8845,8 +8865,18 @@ XBE_BOSS_AT = 0xE10       # F81: after the group hooks; two entries, Sandy and P
 XBE_BOWL_AT = 0xE50       # F86: after the boss hooks
 XBE_FLAGS_AT = 0xE70      # F86: DELUXE 1.1's two flag bytes (Floaty, then Bowl), zero at boot as its sbss
 XBE_BANKDROP_AT = 0xE80   # F87: the sound-bank removal, after the flags
+XBE_SM05_AT = 0xED0       # F93: camera fog setup immediately before particle rendering
+XBE_SM05_HOOK = bytes.fromhex(
+    "a1005e2a00 85c0 742c"             # no current scene: tail-call the original
+    "813835304d53 7524"                # likewise outside SM05
+    "56 8b35e09a2700 ffb66c060000"    # save esi and the camera fog colour
+    "c7866c060000000000ff"             # black contributes nothing to additive sprites
+    "e8f37e1000"                       # call 0x118df0 with the existing fog distances
+    "8f866c060000 5e c3"               # restore the colour and esi
+    "e9e67e1000")                      # jmp 0x118df0
 XBE_SNDI_TYPE = 0x266970  # file offset of SNDI's 40-byte asset type descriptor (.data VA 0x275FB0)
 XBE_PATCHES = (
+    ("SM05 particle fog", "e898c00600e893ff00006a016a0c", "e898c00600e87380f0ff6a016a0c"),
     ("media check", "e8cafdffff85c07d", "e8cafdffff85c0eb"),
     ("zUIFont Visible text id", "85c08b7424147410d900e81c6f0a00", "85c08b74241474108b009090909090"),
     ("zUIFont SetText text id", "8b44241c85c07449d900e8c36e0a00", "8b44241c85c074498b009090909090"),
@@ -9102,7 +9132,17 @@ def xbe_patch(raw):
     if struct.unpack_from("<I", raw, 0x108)[0] != 0xA24 or any(raw[0xA24:text_at]) \
             or XBE_CAVE_AT + len(XBE_CAVE) > XBE_CAVE_TABLE - base or cave_end > XBE_START_AT \
             or XBE_START_AT + len(XBE_START_HOOK) > XBE_BLOOM_AT \
-            or XBE_BLOOM_AT + len(bloom) > XBE_ENTRAIL_AT             or XBE_ENTRAIL_AT + len(XBE_ENTRAIL_HOOK) > XBE_SNDBANK_AT             or XBE_SNDBANK_AT + len(XBE_SNDBANK_HOOK) > XBE_TEXTBOX_AT             or XBE_TEXTBOX_AT + len(XBE_TEXTBOX_HOOK) > XBE_GRUP_AT             or XBE_GRUP_AT + len(XBE_GRUP_HOOK) > XBE_BOSS_AT             or XBE_BOSS_AT + len(XBE_BOSS_HOOK) > XBE_BOWL_AT             or XBE_BOWL_AT + len(XBE_BOWL_HOOK) > XBE_FLAGS_AT or XBE_FLAGS_AT + 2 > XBE_BANKDROP_AT or XBE_BANKDROP_AT + len(XBE_BANKDROP) > XBE_HEADERS or XBE_HEADERS > text_at:
+            or XBE_BLOOM_AT + len(bloom) > XBE_ENTRAIL_AT \
+            or XBE_ENTRAIL_AT + len(XBE_ENTRAIL_HOOK) > XBE_SNDBANK_AT \
+            or XBE_SNDBANK_AT + len(XBE_SNDBANK_HOOK) > XBE_TEXTBOX_AT \
+            or XBE_TEXTBOX_AT + len(XBE_TEXTBOX_HOOK) > XBE_GRUP_AT \
+            or XBE_GRUP_AT + len(XBE_GRUP_HOOK) > XBE_BOSS_AT \
+            or XBE_BOSS_AT + len(XBE_BOSS_HOOK) > XBE_BOWL_AT \
+            or XBE_BOWL_AT + len(XBE_BOWL_HOOK) > XBE_FLAGS_AT \
+            or XBE_FLAGS_AT + 2 > XBE_BANKDROP_AT \
+            or XBE_BANKDROP_AT + len(XBE_BANKDROP) > XBE_SM05_AT \
+            or XBE_SM05_AT + len(XBE_SM05_HOOK) > XBE_HEADERS \
+            or XBE_HEADERS > text_at:
         raise ValueError("xbe: the header's tail is not retail's zeros - no room for the cave")
     for _i, va, old, _new, what in XBE_POKES:
         if old is not None and raw[va - text_va + text_at] != old:
@@ -9115,6 +9155,7 @@ def xbe_patch(raw):
     out[XBE_ENTRAIL_AT:XBE_ENTRAIL_AT + len(XBE_ENTRAIL_HOOK)] = XBE_ENTRAIL_HOOK
     out[XBE_SNDBANK_AT:XBE_SNDBANK_AT + len(XBE_SNDBANK_HOOK)] = XBE_SNDBANK_HOOK
     out[XBE_BANKDROP_AT:XBE_BANKDROP_AT + len(XBE_BANKDROP)] = XBE_BANKDROP
+    out[XBE_SM05_AT:XBE_SM05_AT + len(XBE_SM05_HOOK)] = XBE_SM05_HOOK
     if raw[XBE_SNDI_TYPE:XBE_SNDI_TYPE + 40] != struct.pack("<4s8xI24x", b"IDNS", 0x12260):
         raise ValueError("xbe: expected retail SNDI descriptor with no unload callback")
     struct.pack_into("<I", out, XBE_SNDI_TYPE + 0x20, base + XBE_BANKDROP_AT)
@@ -9138,6 +9179,23 @@ def xbe_patch(raw):
 # FATX, the Xbox HDD's file system: a name is at most 42 characters from this set.
 FATX_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
                  "!#$%&'()-.@[]^_`{}~ ")
+
+
+def boot_card_cull(raw):
+    """F92: preserve the converted boot.HIP and change only the card's existing PIPT flags."""
+    tables = [e for e in parse_ahdr(raw) if e["type"] == "PIPT"]
+    if len(tables) != 1:
+        raise ValueError("boot.HIP: expected one PIPT")
+    table = tables[0]
+    off = table["off"]
+    rows = pipt_entries(raw[off:off + table["size"]], "<")
+    cards = [(i, mask, flags) for i, (model, mask, flags) in enumerate(rows) if model == 0xD2FBA916]
+    if len(cards) != 1 or cards[0][1:] != (0xFFFFFFFF, 0x00990042):
+        raise ValueError("boot.HIP: missing, duplicate or unexpected gold_card_fixed.dff PIPT row")
+    index, _, flags = cards[0]
+    result = bytearray(raw)
+    struct.pack_into("<I", result, off + 4 + 12 * index + 8, flags | PIPT_CULL_BACK_FLAGS)
+    return bytes(result)
 
 
 def package_plan(xmv_dir=None):
@@ -9283,8 +9341,12 @@ def package(recs, xmv_dir=None):
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             h, size = hashlib.sha1(), 0
             with open(src, "rb") as fi:
-                chunks = [xbe_patch(fi.read())] if source == "patched" else \
-                    iter(lambda: fi.read(1 << 20), b"")
+                if source == "patched":
+                    chunks = [xbe_patch(fi.read())]
+                elif rel == "boot.HIP":
+                    chunks = [boot_card_cull(fi.read())]
+                else:
+                    chunks = iter(lambda: fi.read(1 << 20), b"")
                 with open(dst, "wb") as fo:
                     for chunk in chunks:
                         h.update(chunk)

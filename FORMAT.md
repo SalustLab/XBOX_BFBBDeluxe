@@ -756,6 +756,65 @@ from the prior build in memory and compare SHA1 against its recipe. Of 246 conve
 as the source delta. See `tmp/run-123-release-checks.log` and `tmp/run-123-asset-check.log`.
 The patcher checks the full files including `PMOD`.
 
+### F91 — SM05 particle edges in dense fog
+
+Near Mermaid Man, the tester saw square backgrounds around snowflakes and
+Shiny Object sparkles on a physical Xbox. Both cleared as the fog lifted.
+Directed tests reproduced both effects in GameCube DELUXE 1.2.3 on Dolphin
+and in the Xbox port on xemu with `SMFOG_DENSE`. The squares were no longer
+apparent with the lighter `SMFOG` setting.
+
+With the xemu camera fixed, switching back to dense fog restored the squares.
+Changing only the background colour left them visible. Changing the dense
+fog colour to red tinted them red, while black made them disappear. These
+tests isolate the contribution of fog colour but do not establish the exact
+blending operation. The tester also reported squares on the golden spatula.
+The effect of fog on that item remains inconclusive.
+
+Local evidence in `tmp/fogcheck/SM05.html` pairs the Dolphin spawn and fog
+trigger tests (`gc.py`, `gc2.py`) with xemu fog events and colour controls
+(`xb2.py`, `rgb.py`). The spatula comparisons used directed item activation.
+
+### F92 — GL03 gold card faces
+
+The GameCube and Xbox copies of `gold_card_fixed.dff` (0xD2FBA916) in
+`boot.HIP` and `gl/gl03.HOP` are byte-identical. Its 24 triangles form 12
+coincident pairs with opposite winding. All eight decoded `goldcard.RW3`
+mip levels match. In a private xemu test, reversing the triangle groups
+exposed mirrored artwork in all 216 sampled pixels below GOLD. Back-face
+culling preserved all 4,200 sampled card pixels in either draw order.
+See `tmp/gl03audit/{check.py,fixed.py,GL03.html}` for the directed tests.
+
+At packaging time, change only the existing all-parts PIPT row in
+`boot.HIP` from `0x00990042` to `0x00990062`. The tester confirmed that
+this removed the stray pixels on a physical Xbox with the private GL03
+shortcut. The tested archive has SHA256
+`ae024f72f6c325b99ac72867d088e584ced65afa2b290044e826becef73dde0b`.
+The release keeps the normal menu and chest events.
+
+### F93 — SM05 particle fog colour
+
+The Xbox sets source and destination blend modes 5 and 2 at `0xFC09C`
+and `0xFC0A5`. The additive pass still drew squares with the RGB channels
+of `partex0` cleared. Setting the fog colour to black just for particle
+setup cleared them while retaining the scenery fog. In the top 145 rows
+of five 640 × 480 xemu frames, the count of filled rectangles dropped
+from 63–67 to zero and returned to 65–67 after restoration. See F91 and
+the local controls in `tmp/fogcheck/{zero,pass,results}.py`.
+
+At packaging time, redirect the fog setup call at Xbox VA `0x108E58`
+to header offset `0xED0`. With no scene or outside SM05 the wrapper jumps
+straight to `0x118DF0`. In SM05 it saves the camera fog colour at
+`[0x279AE0] + 0x66C`, calls the same routine with opaque black and restores
+the saved colour immediately. Fog distances and the scene archives stay intact.
+
+The tester confirmed that the squares disappeared from snowflakes and
+Shiny Object sparkles on an original Xbox with a private spawn near
+Mermaid Man. The golden spatula was not confirmed separately. The XBE
+read back from the console has SHA256
+`f41c611a0ff895ffcd8f6394f503b17f473c3dc21f17f364e1dbb1271a92d989`.
+The release uses that executable with the normal SM05 spawn.
+
 ### Round 2C runtime corrections
 
 These measurements amend F87, F40, F75 and F86 for 1.2.3 (`300d0eb`). The initial failures

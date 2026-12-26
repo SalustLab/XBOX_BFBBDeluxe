@@ -2,13 +2,14 @@
 
 ## 1.2.3
 
+- Removed the squares around snowflakes and Shiny Object sparkles in the dense fog near Mermaid Man (SM05).
+- Fixed stray pixels below GOLD on the four cards in Goo Lagoon (GL03) on original Xbox hardware.
 - The installer now needs just the US Xbox game and DELUXE 1.2.3. The GameCube
   disc comparison runs when the maintainer builds the patch.
 - Added a graphical installer and a portable Python script for Linux and macOS.
   Run without arguments for the window or use `--cli` for terminal prompts.
 - The patcher checks all ten converted movies and the complete XISO against the
   reference build. It corrects differences in disc layout caused by directory order.
-  The 280 game files and the XISO are unchanged from Round 2C.
 - Ported Gravity’s fixes for Spatula on Ice, returning from Arcade Style, movement in
   SpongeBob’s Pineapple, Hans in the passenger seat and two billboard issues in Heist Highway.
 - Fixed sound banks staying in memory across level changes and restored four missing

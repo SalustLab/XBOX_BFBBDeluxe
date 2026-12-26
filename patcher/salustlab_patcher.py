@@ -43,7 +43,7 @@ elif HERE == hport.WORKDIR:
     PATCH_DEFAULT = os.path.join(HERE, "patch")
 else:
     PATCH_DEFAULT = os.path.join(hport.WORKDIR, "release", "patch")
-XISO_SHA256 = "18f0db6ddc362a16ab2c508dd2d206969cc00f6ef9ab58c1a44fd408501ab4d1"
+XISO_SHA256 = "9314b9f1faf15040281497071ccaf663abbe01217737f8a52317891995bb1a58"
 GC_ID, GC_REVISION = "GQPE78", 0
 GC_DISC = "360ea847befccf40c2f7fb1a741bd533ff34845a"  # retail archive fingerprint
 RECIPE_HEADER = {"format": PATCH_FORMAT, "version": hport.DELUXE_VERSION, "title": TITLE,

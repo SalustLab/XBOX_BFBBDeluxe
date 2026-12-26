@@ -12,6 +12,9 @@ The six changed HIPs retain the same GameCube IPS and GivePowerUp links as 1.2.2
 [The F90 checks](FORMAT.md#f90--deluxe-123-changes-on-xbox) read the version and
 Gravity's six fixes back from the Xbox archives. The [Round 2C corrections](FORMAT.md#round-2c-runtime-corrections)
 also update the Xbox executable, four RB03 sounds and the autosave warning.
+Packaging applies [back-face culling to the GL03 cards](FORMAT.md#f92--gl03-gold-card-faces)
+in `boot.HIP` and [adjusts particle fog in SM05](FORMAT.md#f93--sm05-particle-fog-colour)
+in `default.xbe`. Both fixes were confirmed on an original Xbox.
 
 | Check | 1.2.3 result |
 |---|---|
@@ -421,10 +424,11 @@ are ignored. Keep output outside the input trees to avoid indexing it as source 
 
 - Directed xemu checks cover selected routes. The 66 added scenes in the bloom census
   include DBO5. Historical warp tests establish scene loads only.
-- The physical Xbox still needs a listening test, including RB03 effects and B103's
-  4.88 MB of resident ADPCM. Guest handles with dummy audio cannot establish sound quality.
-- Check XMV playback, repeated cutscenes and widescreen output on the console. F68 covers
-  the video muxer and F72 explains the Xbox cutscene grid.
+- The tester confirmed RB03 audio, opening videos and widescreen presentation on
+  an original Xbox. B103 audio under load and repeated rocket rides still need
+  separate hardware checks.
+- The golden spatula's glow in SM05 remains unconfirmed. The hardware check
+  covered snowflakes and Shiny Object sparkles.
 - Geometry and collision checks compare values in the converted data. Only gameplay can
   establish traversal across all surfaces (F54–F59). See the [hardware checklist](NEXT_PHASE.md#physical-xbox-checklist).
 
