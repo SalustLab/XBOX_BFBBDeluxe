@@ -5,8 +5,8 @@
 <h1 align="center">Battle for Bikini Bottom DELUXE</h1>
 
 <p align="center">
-  Gravity's GameCube mod, ported to Xbox by <b>SalustLab</b>.<br>
-  Play on <b>original Xbox</b>, <b>Xbox 360</b> or <b>xemu</b>.
+  <b>Gravity</b> created the GameCube mod. <b>SalustLab</b> ported it to the original Xbox.<br>
+  Play on a modded <b>original Xbox</b>, a modded <b>Xbox 360</b> or <b>xemu</b>.
 </p>
 
 <p align="center">
@@ -31,19 +31,29 @@
 
 ---
 
-**Battle for Bikini Bottom DELUXE** adds levels, bonus challenges and optional
-gameplay changes to *SpongeBob SquarePants: Battle for Bikini Bottom*. Try
-Doodle Dimension, take on Torment Dimension or customise SpongeBob’s moves
-before starting a new game.
+## What's new in DELUXE?
 
-Gravity created the mod. SalustLab’s installer combines your US Xbox game
-with the GameCube mod on your computer.
-**You don’t need a GameCube disc or ISO.**
+- Collect **200 Golden Spatulas** (up from 100) and find all **100 of Patrick's socks**.
+- Explore **over 30 new areas**, including Doodle Dimension, Torment Dimension and Outer Space.
+- Fight new bosses like the **Dirty Bubble** and revisit the original version of **Patrick's Dream**.
+- Try **Checkpoint Challenge** or **Sock Remix** on your next playthrough.
+- Unlock **Bubble Bowl** from the start or use **Floaty Bubble Spin** to stay airborne longer.
+
+SalustLab's patcher combines your US Xbox copy of *SpongeBob SquarePants: Battle for Bikini Bottom*
+with Gravity's DELUXE files to build a native Xbox game. **You don't need a GameCube disc or ISO.**
+
+<p align="center">
+  <a href="docs/screenshots/ring.webp"><img src="docs/screenshots/ring.webp" width="48%" alt="SpongeBob and Patrick in the ring"></a>
+  <a href="docs/screenshots/outer-space.webp"><img src="docs/screenshots/outer-space.webp" width="48%" alt="The opening view of Outer Space above Earth"></a><br>
+  <a href="docs/screenshots/doodle-dimension.webp"><img src="docs/screenshots/doodle-dimension.webp" width="48%" alt="SpongeBob among giant pencils in Doodle Dimension"></a>
+  <a href="docs/screenshots/game-options.webp"><img src="docs/screenshots/game-options.webp" width="48%" alt="New Game options with Free Bubble Bowl Aim selected"></a><br>
+  <em>Xbox port running in xemu. Click any screenshot for the full-size image.</em>
+</p>
 
 ## Requirements
 
-You need about **11 GB of free space** during installation. The finished game
-takes **2.82 GB (2.63 GiB)**. Allow the same amount again if you keep the XISO.
+You'll need about **11 GB of free space** while the patcher runs. The finished game
+takes **2.82 GB (2.63 GiB)**, plus the same again if you also keep an XISO.
 
 | Input | Required version | What to select |
 |---|---|---|
@@ -62,16 +72,21 @@ Keep the installer and its `patch/` folder together.
 - **Linux or macOS** — Open a terminal in the extracted folder. Follow the
   [tool setup](#linux-and-macos) below, then run **`python3 salustlab_patcher.py`**.
 
-1. Choose **Folder…** or **ISO / XISO…** for your Xbox game.
-2. Select the DELUXE folder. If you can see `mod.json` inside it, you're at the right level.
-3. Choose a **new output folder** outside the game, mod and patch folders. **Choose parent…**
-   suggests a folder named `BFBB DELUXE Xbox`. You can edit the name.
-4. For **xemu**, tick **Also create an XISO image for xbased/xemu**. For either console, leave it unticked.
-5. Select **Build Xbox game**. Keep the installer open until it says **Done**.
+<p align="center">
+  <img src="docs/screenshots/patcher.png" width="486" alt="Windows patcher with example paths for the Xbox game, DELUXE mod and new output folder">
+</p>
 
-The installer checks all **280 files**. For an XISO, it also reads back all 280 files
-and checks the SHA256 of the entire image. If packing fails, [retry with the verified
-folder](#command-line). You can keep using the verified folder on either console.
+1. Click **Folder…** or **ISO / XISO…** and point to your Xbox game.
+2. Pick the DELUXE folder (if you can see `mod.json` inside it, you're in the right place).
+3. Choose a **new output folder** outside the game, mod and patch folders. **Choose parent…**
+   suggests `BFBB DELUXE Xbox`, which you can rename.
+4. For **xemu**, tick **Also create an XISO image for xbased/xemu**; leave it unticked for a console.
+   Stick to xemu here, since [xbased freezes on the first Golden Spatula](#testing-and-known-issues).
+5. Click **Build Xbox game** and leave the window open until it says **Done**.
+
+Once built, the patcher verifies all **280 files**. If you asked for an XISO, it also reads back
+every file inside the image and checks the full SHA256. If packing fails at that stage, the game
+folder is already good for either console, and you can [retry just the XISO step](#command-line).
 
 ## Playing the game
 
@@ -81,9 +96,9 @@ folder](#command-line). You can keep using the verified folder on either console
 | Modded Xbox 360 | Copy the entire output folder to your hard drive, for example `Hdd1:\xbox_classic\BFBB DELUXE\`. Launch `default.xbe` from your dashboard or file manager. |
 | xemu | Load the generated `.xiso.iso` file as the game disc. |
 
-**Xbox 360** uses the same game folder as the original Xbox. Your console must
-already be set up to run original Xbox games. Keep all the files and
-subfolders alongside `default.xbe`.
+**Xbox 360** uses the exact same game folder as the original Xbox, as long as your console
+is already set up to run original Xbox titles. Just keep all files and subfolders together
+alongside `default.xbe`.
 
 ## New Game and saves
 
@@ -96,7 +111,7 @@ Use **A** to change an option and **Start** to confirm your choices.
   You can use it independently of Free Bubble Bowl Aim.
 
 Save your game to keep your choices after closing the game. Older Xbox builds
-didn’t record Floaty Bubble Spin or Free Bubble Bowl Aim. To use those moves
+didn't record Floaty Bubble Spin or Free Bubble Bowl Aim. To use those moves
 with your preferred settings, choose **New Game** and save to a spare slot.
 
 If you start a new game with **Checkpoint Challenge** unchecked, it stays off
@@ -113,12 +128,12 @@ We tested the port on physical original Xbox and Xbox 360 consoles, as well as i
 | xemu | Selected gameplay routes, save behaviour and comparisons of the two aiming speeds. |
 
 Some console checks used temporary level shortcuts. The normal game still
-requires **175 golden spatulas** to board the rocket. A full campaign
+requires **175 Golden Spatulas** to board the rocket. A full campaign
 playthrough is still pending.
 
-**Prologue audio** can stutter in xemu from Plankton’s scene onwards.
+**Prologue audio** can stutter in xemu from Plankton's scene onwards.
 
-**xbased** freezes upon collecting the first Golden Spatula, use xemu instead.
+**xbased** freezes when you collect the first Golden Spatula. Use **xemu** instead.
 
 When reporting an issue, include your platform, the level and the steps that
 triggered it. For a save issue, mention which options you selected and whether
@@ -126,8 +141,11 @@ you restarted the game.
 
 ## Linux and macOS
 
-Use **Python 3.10 or later**. The installer uses Tk for its window. Over SSH or without
-Tk or a usable display it prompts in the terminal. Use `--cli` to choose prompts yourself.
+<details>
+<summary>Set up the tools on Ubuntu or macOS</summary>
+
+Requires **Python 3.10 or later**. The patcher opens a Tk window when available and falls back
+to terminal prompts over SSH or headless sessions (or whenever you pass `--cli`).
 
 You need `xdelta3` with LZMA support, `ffmpeg` and `ffprobe` on your `PATH`.
 For XISO output, use a volume with hard-link support (such as ext4 or APFS) and add **xdvdfs 0.8.3**. These commands assume you have Cargo installed
@@ -152,14 +170,18 @@ python3 salustlab_patcher.py
 If you want the window on macOS, use a Python distribution with Tk or install the
 Homebrew `python-tk` package matching your Python version.
 
-**Video compatibility.** The reference build uses FFmpeg 7.1.1. A different encoder
-build or CPU can change the video or audio bytes. The installer checks all ten converted
-movies before assembling the game. If it reports a different movie, point
-`BFBB_FFMPEG` at a 7.1.1 directory containing `bin/ffmpeg` and `bin/ffprobe`, or run
-the bundled Windows installer. The Linux x86-64 test with 7.1.1 reproduced all ten
-movies. The full game has yet to be verified on macOS.
+**Video compatibility.** The reference build uses FFmpeg 7.1.1, and a different encoder build
+or CPU can shift the output bytes. Because the patcher verifies all ten converted movies before
+assembling the game, a mismatch will stop the build. If that happens, point `BFBB_FFMPEG` at an
+FFmpeg 7.1.1 directory containing `bin/ffmpeg` and `bin/ffprobe`, or use the bundled Windows build.
+Linux x86-64 with 7.1.1 reproduced all ten movies; we haven't verified a full build on macOS yet.
+
+</details>
 
 ## Command line
+
+<details>
+<summary>See all options, examples and how to retry XISO creation</summary>
 
 Run these examples in **Command Prompt** from the extracted patcher folder.
 Use `start "" /wait` so the prompt waits for the graphical EXE to finish.
@@ -183,8 +205,9 @@ start "" /wait SalustLab-BFBB-DELUXE-Xbox-Patcher.exe --xbox "D:\Games\BFBB Xbox
 | `--xiso` | Also pack an XISO beside the game folder. Omit this for a folder-only build. |
 | `--xiso-only` | Recheck an existing output folder and retry just the XISO step |
 
-If packing fails after the game folder has been verified, keep the folder and run the following
-command without either input. Move any existing image with the same name first.
+If XISO packing fails after the game folder passes verification, you don't need to rebuild
+from scratch. Move any partial image with the same name out of the way and run this without
+`--xbox` or `--deluxe`:
 
 ```bat
 start "" /wait SalustLab-BFBB-DELUXE-Xbox-Patcher.exe --out "D:\Games\BFBB DELUXE Xbox" --xiso-only
@@ -198,28 +221,35 @@ python3 salustlab_patcher.py --xbox "$HOME/Games/BFBB.iso" \
     --out "$HOME/Games/BFBB DELUXE Xbox" --xiso
 ```
 
+</details>
+
 ## How the port works
 
-The pipeline converts **246 HIP/HOP archives**. It adapts textures, native
-GameCube geometry, collision data, cutscenes and text for Xbox. Audio uses PCM16 or Xbox
-ADPCM to fit the console's memory budget. A custom XMV writer packages the videos.
-Bloom is disabled to match the GameCube presentation.
+The pipeline converts **246 HIP/HOP archives**: textures, native GameCube geometry, collision
+data, cutscenes and text. Audio is encoded as PCM16 or Xbox ADPCM to stay within the console's
+memory budget, videos are muxed with a custom XMV writer, and bloom is turned off to match the
+GameCube look.
 
-The patcher runs the converters on your files, then applies the release deltas.
-Hooks in `default.xbe` implement DELUXE gameplay options and handle Xbox-specific behaviour
-such as sound bank unloading.
+On your machine, the patcher runs these converters on your files and applies the release deltas.
+Hooks in `default.xbe` add the DELUXE gameplay options and handle Xbox-specific behaviour like
+sound bank unloading.
 
 ## Running the patcher from source
 
-The ZIP includes `salustlab_patcher.py` and `hport.py`. The script finds `patch/` next to
-them. From a repository checkout, run `python3 patcher/salustlab_patcher.py` instead.
-It looks in `release/patch/` or accepts `--patch` with the path to the extracted patch.
-Use the same command-line options as above.
+<details>
+<summary>Run the Python script from the ZIP or a repository checkout</summary>
 
-On Windows the executable includes the tools. For a Python run on Windows, put the
-matching `xdelta3.exe`, `xdvdfs.exe`, `ffmpeg.exe` and `ffprobe.exe` in a `bin/` folder
-beside `salustlab_patcher.py` (`patcher/bin/` in a checkout). The patcher checks their hashes.
-On Linux and macOS, use the [native tools](#linux-and-macos).
+The release ZIP includes `salustlab_patcher.py` and `hport.py`, which look for `patch/` right
+beside them. If you're running from a repository checkout, use `python3 patcher/salustlab_patcher.py`
+instead; it looks in `release/patch/` by default, or you can point `--patch` at an extracted
+patch folder. All the command-line options above work the same way.
+
+On Windows, the EXE already bundles every external tool. To run from Python on Windows, place
+the matching `xdelta3.exe`, `xdvdfs.exe`, `ffmpeg.exe` and `ffprobe.exe` in a `bin/` folder next
+to `salustlab_patcher.py` (`patcher/bin/` in a checkout); the patcher verifies their hashes before
+starting. On Linux and macOS, install the [native tools](#linux-and-macos).
+
+</details>
 
 ## Documentation
 
