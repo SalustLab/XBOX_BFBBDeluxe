@@ -813,7 +813,81 @@ Shiny Object sparkles on an original Xbox with a private spawn near
 Mermaid Man. The golden spatula was not confirmed separately. The XBE
 read back from the console has SHA256
 `f41c611a0ff895ffcd8f6394f503b17f473c3dc21f17f364e1dbb1271a92d989`.
-The release uses that executable with the normal SM05 spawn.
+The F93 build used that executable with the normal SM05 spawn.
+
+### F94 — XeFu startup and scene changes
+
+Xenia Edge 20261207.1 with Vulkan and XeFu 1 (`xefu.xex`) returned to
+the Xbox dashboard after opening `FONT.HIP` with the F93 executable.
+The retail executable loaded the DELUXE menu. The F93 executable also
+failed with retail files. Moving the hooks to a preloaded section reached
+`MNU5`. Keeping the original prologue at `0x104670` and redirecting both
+setup calls (`0x605AC`, `0x70CD8`) through the F77 reset reached `MNU3`.
+
+The linker in `xbe_patch` checks the F93 image before relocating the hooks.
+The 14 section descriptors start at VA `0x10A30`. The extra 4 KiB page
+(`.dlx`, file offset `0x28C000`, VA `0x3C3000`) holds the hooks at their
+former offsets within the page. For example, the F93 fog hook now runs at
+`0x3C3ED0`. The F87 unload callback enters at `0x3C3100`, saves the
+general-purpose registers, forwards the SNDI pointer to `0x3C3E80`,
+restores the registers and returns. The caller at `0x15E4D6` cleans up
+the two original arguments.
+
+New Game stalled with four active banks after unloading SPSB. Counters
+recorded all 33 sample stops and releases. A wrapper forwarding the same
+pointer still stalled. Saving and restoring the registers around the call
+let the game enter HB00 with five banks. This comparison does not identify
+an individual register or prove a particular XeFu translation fault.
+The same session reached HB99 and HB02, saved, quit and loaded HB02 again.
+The xemu disc test also reached HB00. Physical hardware has only tested
+the earlier layout described in F93.
+
+Reproduce the layout checks with `python hport.py --selftest`. Local
+captures, logs and bank counts are under `tmp/xe123/` in `boot`,
+`basecode2`, `modcode2`, `section`, `caller`, `basecodeXsample`,
+`fullwrap`, `fullsave` and `camp1`. The campaign used the normal
+`sb.ini` and an isolated profile. The separate directed runs changed
+only the starting scene and menu setting in a private copy.
+
+### F95 — New Game preferences after a cold boot
+
+With all ten switches on, four underwear and Original Socks, a manual
+HB02 save followed by a fresh emulator process retained Bubble Bowl and
+Cruise Bubble but lost Floaty Bubble Spin and Free Bubble Bowl Aim. This
+happened both in original DELUXE 1.2.3 on Dolphin (GQPE78 with the mod's
+IPS, bytes at 0x803CB8F4 changed from 01 01 to 00 00) and in F94 on xemu
+(0x3C3E70, same transition). The two retail power bytes stayed 01 01 at
+0x803C0F15 and 0x2A47FD respectively. The Xbox 360 observation came from
+the maintainer, who tested Bowl, Floaty and Free Aim on F94.
+
+Disassemble the US Xbox image at 0x105DD0 and 0x106720. The PLYR stream
+stores the two retail power bytes, with no reference to the DELUXE bytes.
+Its allocation is 0x148 bytes (PLYR entry at file offset 0x26A4B0,
+virtual address 0x279AF0). Just before the
+switch to CNTR at 0x105FE7 and 0x1068E1, F95 writes and reads one extra
+little-endian word after the six existing task bits. It uses the game's
+0x162E00 and 0x162E80 routines, masks the result with 0x0101 and leaves
+the allocation and every existing field in place. Entering HB00 clears
+the word before the menu applies a new selection. Old saves cannot
+reconstruct choices that were never recorded.
+
+There is a separate same-process case. Load a Checkpoint Challenge save,
+quit to the title and start a new game with the challenge unchecked.
+In `hb/hb00.HIP`, GS_COND_CHECK sends MonoSound on true but only Count10
+to 0x3BD8A44C on false. In the first test build the counter became 10
+while the F74 mode at 0x358EA8 remained 0. Pause therefore showed ON
+even before saving. F95 resets this mode to its boot value 1 on HB00
+entry, before MonoSound can set it to 0. Loading a save bypasses HB00.
+
+Run `python hport.py --selftest` for the linked addresses. For runtime
+coverage, save in the pineapple, close the emulator, launch it again,
+use Load Game and compare the same addresses and the pause screen.
+F95 on xemu read 00 00 at the title and 01 01 after load. Starting
+another New Game cleared both bytes. Local evidence is in
+`tmp/persist95/` (Dolphin gc3–gc5) and `tmp/round2c/` (xemu persistb,
+persistcold, persistfix and persisthold, with matching .log files).
+The final xemu sequence uses the persistfinal prefix. The original
+1.2.3 GameCube files were used for comparison only.
 
 ### Round 2C runtime corrections
 

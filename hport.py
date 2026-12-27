@@ -6695,6 +6695,42 @@ def selftest_deluxe_123():
     return sum(not ok for _, ok in checks)
 
 
+def selftest_xefu(raw):
+    """Exercise the packaged XBE, including the section the Xbox loader sees."""
+    image = xbe_patch(raw)
+    def target(at):
+        return 0x10000 + at + 5 + struct.unpack_from("<i", image, at + 1)[0]
+
+    ok = (struct.unpack_from("<II", image, 0x11C) == (14, 0x10A30)
+          and len(image) == 0x28D000
+          and struct.unpack_from("<6I", image, 0xD08) == (7, 0x3C3000, 4096, 0x28C000, 4096, 0x10D40)
+          and image[0xD2C:0xD40] == hashlib.sha1(struct.pack("<I", 4096) + image[-4096:]).digest()
+          and target(0x2290) == 0x3C3DA0
+          and target(0x505AC) == target(0x60CD8) == 0x3C3D80
+          and image[0xF4670:0xF4678] == bytes.fromhex("83ec38538b5c2440")
+          and image[0x28CD80:0x28CD8A] == bytes.fromhex("c705c029370000000000")
+          and 0x3C3D8F + struct.unpack_from("<i", image, 0x28CD8B)[0] == 0x3C3180
+          and image[0x28C180:0x28C19D] == bytes.fromhex(
+              "817c240430304248 7513 66c705703e3c000000 c705a88e350001000000")
+          and target(0xF8E58) == 0x3C3ED0
+          and image[0x266990:0x266994] == bytes.fromhex("00313c00")
+          and image[0x28C100:0x28C10F] == bytes.fromhex("60ff742424e8760d000083c40461c3"))
+    print(f"  [{'ok' if ok else 'FAIL'}] XeFu: preloaded hooks, scene setup, SNDI and SM05")
+    # F95. After the six task bits, use the existing PLYR serialiser in
+    # both directions, before either path switches clients to CNTR.
+    def page_target(at):
+        return 0x3C3000 + at + 5 + struct.unpack_from("<i", image, 0x28C001 + at)[0]
+    prefs = (image[0xF5FE7] == image[0xF68E1] == 0xE9
+             and target(0xF5FE7) == 0x3C3120 and target(0xF68E1) == 0x3C3140
+             and image[0x28C120:0x28C12C] == bytes.fromhex("0fb715703e3c00 52 8d442424")
+             and page_target(0x12C) == 0x162E00 and page_target(0x136) == 0x105FEC
+             and image[0x28C140:0x28C14F] == bytes.fromhex("68703e3c00 6a015a 6a0258 8d4c2418")
+             and page_target(0x14F) == 0x162E80 and page_target(0x162) == 0x1068E6
+             and page_target(0x19D) == 0x104670)
+    print(f"  [{'ok' if prefs else 'FAIL'}] PLYR: Floaty Spin and Free Aim save/load")
+    return int(not ok) + int(not prefs)
+
+
 def selftest():
     """PLAN Phase 0: reproduces facts F10/F11 of this session. Failure = parser broke."""
     assert paths_overlap(OUTDIR, OUTDIR)
@@ -7632,10 +7668,11 @@ def selftest():
     # reading its text id as the param's bits, as the GameCube does (or every SetText blanks).
     with open(os.path.join(GAME_ROOT, "default.xbe"), "rb") as fh:
         raw = fh.read()
-    got = xbe_patch(raw)
+    bad += selftest_xefu(raw)
+    got = _xbe_f93(raw)
     # F93: use the executable read back from the physical Xbox as the reference.
     ok = hashlib.sha256(got).hexdigest() == "f41c611a0ff895ffcd8f6394f503b17f473c3dc21f17f364e1dbb1271a92d989"
-    print(f"  [{'ok' if ok else 'FAIL'}] F93 SM05 particle fog: matches hardware-tested XBE")
+    print(f"  [{'ok' if ok else 'FAIL'}] F93 input before relocation matches hardware-tested XBE")
     bad += not ok
     diff = [i for i in range(len(raw)) if raw[i] != got[i]] if len(got) == len(raw) else None
     cave = [i for i in range(0xA24, 0x1000) if got[i]]
@@ -9109,7 +9146,7 @@ XBE_CAVE = bytes.fromhex(
     "83c60c" "ebd6" "5e" "c3")                  # skip: esi += 12; jmp next; done: pop esi; ret
 
 
-def xbe_patch(raw):
+def _xbe_f93(raw):
     """Patch retail's .text, header hooks and SNDI unload callback. Require each
     instruction pattern exactly once and the original SNDI type descriptor."""
     base, = struct.unpack_from("<I", raw, 0x104)
@@ -9174,6 +9211,94 @@ def xbe_patch(raw):
             raise ValueError(f"xbe: {len(hits)} unpatched '{what}' in .text, want exactly 1")
         out[hits[0]:hits[0] + len(new)] = new
     return bytes(out)
+
+
+def xbe_patch(raw):
+    """Link the hardware-tested F93 hooks into a preloaded section for XeFu."""
+    if (len(raw) != 0x28C000 or hashlib.sha1(raw).hexdigest() != "983ffc6d84427996ce35d0d204930ae713113370"
+            or struct.unpack_from("<III", raw, 0x104) != (0x10000, 0xA24, 0x3B2500)
+            or struct.unpack_from("<II", raw, 0x11C) != (13, 0x10370)):
+        raise ValueError("xbe: unexpected US image layout")
+    out = bytearray(_xbe_f93(raw))
+    if hashlib.sha256(out).hexdigest() != "f41c611a0ff895ffcd8f6394f503b17f473c3dc21f17f364e1dbb1271a92d989":
+        raise ValueError("xbe: F93 hooks changed, check the XeFu relocation offsets")
+    # Preserve the low twelve bits of every address. Only references crossing
+    # the page boundary change. The hook page follows the last retail section.
+    page_va = 0x3C3000
+    delta = page_va - 0x10000
+
+    def relocate(at, change):
+        value, = struct.unpack_from("<I", out, at)
+        struct.pack_into("<I", out, at, (value + change) & 0xFFFFFFFF)
+
+    # rel32 operands in retail code, followed by absolute pointers in the
+    # Floaty, GivePowerUp, bloom, Bowl and the two flag rows.
+    for at in (0x91AA, 0x3744C, 0xF4381, 0x2291, 0x16359D, 0x100E36, 0x130058,
+               0x130072, 0xB5C67, 0x9B984, 0x1B5F0, 0x1065F0, 0xF8E59):
+        relocate(at, delta)
+    for at in (0x3E232, 0xA3F, 0xB23, 0xE52, 0xA98, 0xAA4):
+        relocate(at, delta)
+    # Calls and branches from the hooks back into retail code.
+    for start, ends in ((XBE_START_AT, (45,)), (XBE_BLOOM_AT, (71,)),
+                        (XBE_SNDBANK_AT, (21, 38, 46)), (XBE_TEXTBOX_AT, (11, 18)),
+                        (XBE_GRUP_AT, (15, 29)), (XBE_BOSS_AT, (17, 27, 32, 49, 59, 64)),
+                        (XBE_BOWL_AT, (20,)), (XBE_BANKDROP_AT, (73,)), (XBE_SM05_AT, (45, 58))):
+        for end in ends:
+            relocate(start + end - 4, -delta)
+
+    # Preserve the scene setup prologue. Both loaders clear the count before
+    # tail-calling the original entry, including when returning to the menu.
+    out[0xF4670:0xF4678] = raw[0xF4670:0xF4678]
+    setup = page_va + XBE_ENTRAIL_AT
+    for caller in (0x605AC, 0x70CD8):
+        at = caller - 0x10000
+        if raw[at:at+5] != struct.pack("<Bi", 0xE8, 0x104670 - caller - 5):
+            raise ValueError("xbe: unexpected scene setup call")
+        struct.pack_into("<i", out, at+1, setup - caller - 5)
+    out[0xD8A:0xD97] = struct.pack("<Bi8x", 0xE9, page_va + 0x180 - setup - 15)
+
+    # The old section table abuts shared page counters. Copy it intact into
+    # the vacated header space and give .dlx its own name and counters.
+    page = bytearray(0xA30) + out[0xA30:0x1000]
+    # Keep the packer's register state across the complete SNDI unload. The
+    # first argument is at ESP+36 after PUSHAD. Forward it to F87, then
+    # discard that copy only. The packer still owns both original arguments.
+    struct.pack_into("<I", out, XBE_SNDI_TYPE + 32, page_va + 0x100)
+    page[0x100:0x10F] = (bytes.fromhex("60 ff742424 e8") + struct.pack("<i", XBE_BANKDROP_AT - 0x10A)
+                         + bytes.fromhex("83c404 61 c3"))
+    # F95. Append two bytes to PLYR's used bits, inside its fixed allocation.
+    # Jump (not call) so the retail xSerial locals keep their stack offsets.
+    flags = struct.pack("<I", page_va + XBE_FLAGS_AT)
+
+    def branch(offset, destination, opcode=0xE9):
+        return struct.pack("<Bi", opcode, destination - (page_va + offset + 5))
+
+    for site, offset, args, routine, after in (
+            (0x105FE7, 0x120, b"\x0f\xb7\x15" + flags + bytes.fromhex("52 8d442424"),
+             0x162E00, b""),  # write u16, EAX = &serial
+            (0x1068E1, 0x140, b"\x68" + flags + bytes.fromhex("6a015a 6a0258 8d4c2418"),
+             0x162E80, bytes.fromhex("668125") + flags + b"\x01\x01")):  # read 1 x 2 bytes, mask
+        at = site - 0x10000
+        displaced = out[at:at+5]
+        if displaced != bytes.fromhex("6860f81500"):
+            raise ValueError("xbe: unexpected PLYR to CNTR transition")
+        code = args + branch(offset + len(args), routine, 0xE8) + after + displaced
+        code += branch(offset + len(code), site + 5)
+        page[offset:offset+len(code)] = code
+        out[at:at+5] = struct.pack("<Bi", 0xE9, page_va + offset - site - 5)
+    # HB00 only. The unchecked Checkpoint Challenge event sets a counter
+    # but never undoes MonoSound (F74) from the previous slot.
+    page[0x180:0x1A2] = (bytes.fromhex("817c240430304248 7513 66c705") + flags
+                         + bytes.fromhex("0000 c705a88e350001000000") + branch(0x19D, 0x104670))
+    out[0xA30:0x1000] = bytes(0x1000 - 0xA30)
+    out[0xA30:0xD08] = raw[0x370:0x648]
+    struct.pack_into("<II", out, 0x108, 0xD50, delta + len(page))
+    struct.pack_into("<II", out, 0x11C, 14, 0x10A30)
+    digest = hashlib.sha1(struct.pack("<I", len(page)) + page).digest()
+    struct.pack_into("<9I20s", out, 0xD08, 7, page_va, len(page), len(out), len(page),
+                     0x10D40, 0, 0x10D48, 0x10D4A, digest)
+    out[0xD40:0xD44] = b".dlx"
+    return bytes(out) + page
 
 
 # FATX, the Xbox HDD's file system: a name is at most 42 characters from this set.
