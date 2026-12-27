@@ -17,9 +17,9 @@ case "$(uname -s)" in
     *) WINDOWS=0; PYTHON=python3 ;;
 esac
 
-VER="$("$PYTHON" -c 'import hport; print(hport.DELUXE_VERSION)' | tr -d '\r')"
+VER="$("$PYTHON" -c 'import hport; print(hport.PORT_VERSION)' | tr -d '\r')"
 if [[ $# -gt 1 || "${1-$VER}" != "$VER" ]]; then
-    echo "release: expected DELUXE $VER" >&2
+    echo "release: expected port version $VER" >&2
     exit 2
 fi
 NAME="SalustLab-BFBB-DELUXE-Xbox-Patcher"

@@ -1,6 +1,6 @@
 # Xbox port changelog
 
-## 1.2.3
+## 1.2.3-r1
 
 - Fixed startup and scene changes on Xbox 360.
 - Fixed Floaty Bubble Spin and Free Bubble Bowl Aim being lost after closing
