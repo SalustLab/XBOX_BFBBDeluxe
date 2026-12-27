@@ -67,10 +67,10 @@ and **DELUXE 1.2.3** from the [Heavy Iron Modding wiki](https://heavyironmodding
 then extract them into separate folders.
 Keep the installer and its `patch/` folder together.
 
-- **Windows 10 or 11 (x64)** — Open **`SalustLab-BFBB-DELUXE-Xbox-Patcher.exe`**.
+- **Windows 10 or 11 (x64)** — Open **`BFBB_Deluxe_Xbox_Patcher.exe`**.
   The Windows ZIP includes all the tools.
 - **Linux or macOS** — Open a terminal in the extracted folder. Follow the
-  [tool setup](#linux-and-macos) below, then run **`python3 salustlab_patcher.py`**.
+  [tool setup](#linux-and-macos) below, then run **`python3 bfbb_deluxe_xbox_patcher.py`**.
 
 <p align="center">
   <img src="docs/screenshots/patcher.png" width="486" alt="Windows patcher with example paths for the Xbox game, DELUXE mod and new output folder">
@@ -145,7 +145,7 @@ for the optional XISO step.
 ```sh
 sudo apt install python3 python3-tk xdelta3 ffmpeg
 cargo install --locked --version 0.8.3 xdvdfs-cli
-python3 salustlab_patcher.py
+python3 bfbb_deluxe_xbox_patcher.py
 ```
 
 **macOS with Homebrew**
@@ -153,7 +153,7 @@ python3 salustlab_patcher.py
 ```sh
 brew install python ffmpeg xdelta
 cargo install --locked --version 0.8.3 xdvdfs-cli
-python3 salustlab_patcher.py
+python3 bfbb_deluxe_xbox_patcher.py
 ```
 
 If you want the window on macOS, use a Python distribution with Tk or install the
@@ -177,7 +177,7 @@ Use `start "" /wait` so the prompt waits for the graphical EXE to finish.
 Replace the example paths with your own.
 
 ```bat
-start "" /wait SalustLab-BFBB-DELUXE-Xbox-Patcher.exe --xbox "D:\Games\BFBB Xbox" ^
+start "" /wait BFBB_Deluxe_Xbox_Patcher.exe --xbox "D:\Games\BFBB Xbox" ^
     --deluxe "D:\Mods\Battle for Bikini Bottom DELUXE [1.2.3]" ^
     --out "D:\Games\BFBB DELUXE Xbox" --xiso
 ```
@@ -199,13 +199,13 @@ from scratch. Move any partial image with the same name out of the way and run t
 `--xbox` or `--deluxe`:
 
 ```bat
-start "" /wait SalustLab-BFBB-DELUXE-Xbox-Patcher.exe --out "D:\Games\BFBB DELUXE Xbox" --xiso-only
+start "" /wait BFBB_Deluxe_Xbox_Patcher.exe --out "D:\Games\BFBB DELUXE Xbox" --xiso-only
 ```
 
 On Linux and macOS the same options work with the Python script.
 
 ```sh
-python3 salustlab_patcher.py --xbox "$HOME/Games/BFBB.iso" \
+python3 bfbb_deluxe_xbox_patcher.py --xbox "$HOME/Games/BFBB.iso" \
     --deluxe "$HOME/Mods/Battle for Bikini Bottom DELUXE [1.2.3]" \
     --out "$HOME/Games/BFBB DELUXE Xbox" --xiso
 ```
@@ -228,14 +228,14 @@ sound bank unloading.
 <details>
 <summary>Run the Python script from the ZIP or a repository checkout</summary>
 
-The release ZIP includes `salustlab_patcher.py` and `hport.py`, which look for `patch/` right
-beside them. If you're running from a repository checkout, use `python3 patcher/salustlab_patcher.py`
+The release ZIP includes `bfbb_deluxe_xbox_patcher.py` and `hport.py`, which look for `patch/` right
+beside them. If you're running from a repository checkout, use `python3 patcher/bfbb_deluxe_xbox_patcher.py`
 instead; it looks in `release/patch/` by default, or you can point `--patch` at an extracted
 patch folder. All the command-line options above work the same way.
 
 On Windows, the EXE already bundles every external tool. To run from Python on Windows, place
 the matching `xdelta3.exe`, `xdvdfs.exe`, `ffmpeg.exe` and `ffprobe.exe` in a `bin/` folder next
-to `salustlab_patcher.py` (`patcher/bin/` in a checkout); the patcher verifies their hashes before
+to `bfbb_deluxe_xbox_patcher.py` (`patcher/bin/` in a checkout); the patcher verifies their hashes before
 starting. On Linux and macOS, install the [native tools](#linux-and-macos).
 
 </details>

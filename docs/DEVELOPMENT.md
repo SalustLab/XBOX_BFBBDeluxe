@@ -321,7 +321,7 @@ The dashboard artwork lives in `cover_art/cover_xbox.png`.
 | `docs/FORMAT.md` | L0 | Byte-level truth about the `HIP`/`HOP` format. Every fact carries how it was measured. |
 | `AGENTS.md` | guide | Architecture, conventions and working rules for contributors and AI agents. |
 | `hport.py` | converter | Indexes the inputs, emits Xbox payloads, runs the archive driver, verifies the output and builds the package. |
-| `patcher/salustlab_patcher.py` | distribution | Builds and applies the recipe, checks file hashes and verifies XDVDFS contents. |
+| `patcher/bfbb_deluxe_xbox_patcher.py` | distribution | Builds and applies the recipe, checks file hashes and verifies XDVDFS contents. |
 
 ## Paths
 
@@ -367,8 +367,8 @@ python hport.py compare --converted
 python gate_phase1.py
 
 python hport.py package --xmv tmp/xmv
-python patcher/salustlab_patcher.py build
-python patcher/salustlab_patcher.py --selftest
+python patcher/bfbb_deluxe_xbox_patcher.py build
+python patcher/bfbb_deluxe_xbox_patcher.py --selftest
 bash release.sh
 ```
 

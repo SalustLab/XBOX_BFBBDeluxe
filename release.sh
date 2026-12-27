@@ -2,7 +2,7 @@
 # Stage the portable Python installer and patch/. Windows also bundles the pinned .exe.
 #
 #   python hport.py package --xmv tmp/xmv          # package/ must be current
-#   python patcher/salustlab_patcher.py build      # release/patch/
+#   python patcher/bfbb_deluxe_xbox_patcher.py build # release/patch/
 #   bash release.sh                                # release/SalustLab-BFBB-DELUXE-Xbox-<ver>.zip
 #
 # Windows verifies the four executables. All platforms check emitted bytes against the recipe.
@@ -22,11 +22,11 @@ if [[ $# -gt 1 || "${1-$VER}" != "$VER" ]]; then
     echo "release: expected port version $VER" >&2
     exit 2
 fi
-NAME="SalustLab-BFBB-DELUXE-Xbox-Patcher"
+NAME="BFBB_Deluxe_Xbox_Patcher"
 BASE="SalustLab-BFBB-DELUXE-Xbox-$VER"
 if (( ! WINDOWS )); then BASE="$BASE-portable"; fi
 
-[ -f release/patch/recipe.json ] || { echo "release: run 'python patcher/salustlab_patcher.py build' first" >&2; exit 2; }
+[ -f release/patch/recipe.json ] || { echo "release: run 'python patcher/bfbb_deluxe_xbox_patcher.py build' first" >&2; exit 2; }
 
 STAGE="$(mktemp -d release/.build-XXXXXXXX)"
 trap 'rm -rf -- "$STAGE"' EXIT
@@ -47,7 +47,7 @@ fi
 "$PYTHON" - "$STAGE" "$OUT" "${BFBB_EMITS:-tmp}" <<'PY'
 import os, shutil, sys
 from pathlib import Path
-from patcher import salustlab_patcher as p
+from patcher import bfbb_deluxe_xbox_patcher as p
 stage, out, emits = map(Path, sys.argv[1:])
 try:
     if os.name == "nt":
@@ -69,13 +69,13 @@ except (p.InputError, OSError, KeyError, TypeError, ValueError) as ex:
 print(f"release: {recipe['title']}, {len(recipe['files'])} files, {len(recipe['deltas'])} deltas verified")
 PY
 
-cp hport.py patcher/salustlab_patcher.py "$OUT/"
-"$PYTHON" -B "$OUT/salustlab_patcher.py" --selftest
+cp hport.py patcher/bfbb_deluxe_xbox_patcher.py "$OUT/"
+"$PYTHON" -B "$OUT/bfbb_deluxe_xbox_patcher.py" --selftest
 if (( WINDOWS )); then
     "$PYTHON" -m PyInstaller --onefile --windowed --noupx --name "$NAME" \
         --paths "$ROOT" --add-binary "$ROOT/$STAGE/bin/*.exe;bin" \
         --distpath "$OUT" --workpath "$STAGE/build" --specpath "$STAGE/build" \
-        "$ROOT/patcher/salustlab_patcher.py"
+        "$ROOT/patcher/bfbb_deluxe_xbox_patcher.py"
     cp "$VENDOR/xdvdfs/LICENSE" "$OUT/licenses/xdvdfs-MIT.txt"
     cp "$FFMPEG/LICENSE" "$OUT/licenses/FFmpeg.txt"
     cat > "$OUT/licenses/xdelta3.txt" <<'EOF'
@@ -94,7 +94,7 @@ cp LICENSE "$OUT/licenses/SalustLab-patcher-GPL-3.0.txt"
 "$PYTHON" - "$OUT" "$NAME" <<'PY'
 import os, subprocess, sys, zipfile
 from pathlib import Path
-from patcher import salustlab_patcher as p
+from patcher import bfbb_deluxe_xbox_patcher as p
 out = Path(sys.argv[1])
 if os.name == "nt":
     subprocess.run([out / (sys.argv[2] + ".exe"), "--selftest"], check=True,

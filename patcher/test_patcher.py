@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 
-import salustlab_patcher as p
+import bfbb_deluxe_xbox_patcher as p
 
 # Recorded from xdvdfs-cli 0.8.3 on NTFS, before cross-platform layout correction.
 XISO_SHA256 = "07356d08711c55204f4302ec2008bc7cc6b7a14debccca8cc9376d00e44ba632"

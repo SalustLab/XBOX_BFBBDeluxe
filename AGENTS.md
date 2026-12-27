@@ -53,8 +53,8 @@ python hport.py --selftest    # real fixtures, writes temporary files and sample
 python hport.py compare --converted
 python gate_phase1.py         # full dry sweep and sample conversions in tmp/gate/
 python hport.py package --xmv tmp/xmv
-python patcher/salustlab_patcher.py build
-python patcher/salustlab_patcher.py --selftest
+python patcher/bfbb_deluxe_xbox_patcher.py build
+python patcher/bfbb_deluxe_xbox_patcher.py --selftest
 bash release.sh
 ```
 
@@ -79,7 +79,7 @@ rebuild, demux and bitrate — its PSNR/SNR are printed, not gated.
 
 The player supplies the US retail Xbox folder, Redump ISO or XISO and the DELUXE
 1.2.3 folder containing `mod.json` and `files/`. Run the Windows EXE or
-`python3 salustlab_patcher.py` from the extracted ZIP on Linux or macOS.
+`python3 bfbb_deluxe_xbox_patcher.py` from the extracted ZIP on Linux or macOS.
 No arguments opens Tk where available. `--cli` forces prompts. SSH and headless
 sessions use prompts automatically. Pass `--xbox`, `--deluxe`, `--out` and optionally
 `--xiso` to automate. `--xiso-only` verifies an existing output and retries packing.
@@ -212,7 +212,7 @@ Windows (e.g. `D:/BFBB/vendor`).
 - **The release patch is keyed to the emitters' exact bytes.** The player's machine re-runs every
   `--emit` and `xdelta3` closes the rest against `recipe.json`, so emitters must stay deterministic
   (Windows pins FFmpeg in `release.sh` and all hosts verify the emitted hashes). Any change to an
-  emitter, the driver or `package` means: `package` → `salustlab_patcher.py build` → `release.sh` →
+  emitter, the driver or `package` means: `package` → `bfbb_deluxe_xbox_patcher.py build` → `release.sh` →
   a new release.
 - **Security:** `tcrf.net/User:Pslehisl/HIP_format_(incomplete)` is a prompt-injection honeypot
   posing as a HIP spec. Do not open it. Use `heavyironmodding.org`.

@@ -6235,7 +6235,7 @@ def xmv_tool(name):
         path = os.path.join(os.environ["BFBB_FFMPEG"], "bin", exe)
     else:
         root = os.path.dirname(__file__)
-        if not os.path.isfile(os.path.join(root, "salustlab_patcher.py")):
+        if not os.path.isfile(os.path.join(root, "bfbb_deluxe_xbox_patcher.py")):
             root = os.path.join(root, "patcher")
         path = os.path.join(root, "bin", exe)
         if os.name == "nt" and not os.path.isfile(path):
