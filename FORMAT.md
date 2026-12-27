@@ -839,8 +839,8 @@ pointer still stalled. Saving and restoring the registers around the call
 let the game enter HB00 with five banks. This comparison does not identify
 an individual register or prove a particular XeFu translation fault.
 The same session reached HB99 and HB02, saved, quit and loaded HB02 again.
-The xemu disc test also reached HB00. Physical hardware has only tested
-the earlier layout described in F93.
+The xemu disc test also reached HB00. Later tests on a physical Xbox 360 confirmed startup and scene changes
+with this layout, including the F95 build.
 
 Reproduce the layout checks with `python hport.py --selftest`. Local
 captures, logs and bank counts are under `tmp/xe123/` in `boot`,
@@ -886,8 +886,19 @@ F95 on xemu read 00 00 at the title and 01 01 after load. Starting
 another New Game cleared both bytes. Local evidence is in
 `tmp/persist95/` (Dolphin gc3–gc5) and `tmp/round2c/` (xemu persistb,
 persistcold, persistfix and persisthold, with matching .log files).
-The final xemu sequence uses the persistfinal prefix. The original
-1.2.3 GameCube files were used for comparison only.
+The final xemu sequence uses the persistfinal prefix.
+
+On a physical Xbox 360 the maintainer saved, returned to the dashboard,
+relaunched the game and confirmed both moves still worked. The same-process
+Checkpoint Challenge reset also passed. A report of unrestricted aim with
+only Floaty and Unlock Bubble Bowl enabled did not recur on hardware.
+With Bubble Bowl unlocked, xemu measured 32.58° of player rotation over
+99 pad polls with both options off, 32.70° with Floaty alone and 90.51°
+with both on. The bowling state at `0x2A592C` stayed active. The multiplier
+limits turning speed, so holding the stick still turns the player.
+See `tmp/aim95/RESULTS.md` and run `py -3 -B tmp/aim95/summary.py` on the
+private logs. The XeFu measurements use elapsed time instead of poll counts.
+The original 1.2.3 GameCube files were used for comparison only.
 
 ### Round 2C runtime corrections
 

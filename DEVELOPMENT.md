@@ -16,12 +16,17 @@ Packaging applies [back-face culling to the GL03 cards](FORMAT.md#f92--gl03-gold
 in `boot.HIP` and [adjusts particle fog in SM05](FORMAT.md#f93--sm05-particle-fog-colour)
 in `default.xbe`. Both fixes were confirmed on an original Xbox.
 
+[The XeFu changes](FORMAT.md#f94--xefu-startup-and-scene-changes) allow the same
+original Xbox executable to run on a modded Xbox 360. [The save changes](FORMAT.md#f95--new-game-preferences-after-a-cold-boot)
+preserve the two movement options across restarts and reset Checkpoint Challenge
+on New Game. The maintainer verified both behaviours on Xbox 360 hardware.
+
 | Check | 1.2.3 result |
 |---|---|
 | `report` and full gate | 2,175 residue pairs across 3,850 occurrences, 89/89 checks |
 | Swept `convert` and `verify` | 246/246, 13,638 leftover occurrences, 41 declared passthroughs |
 | Sound and text | 1,990/1,990 PCM exact, 59 sound refusals, zero text refusals |
-| Package | 280 files, 2,824,377,373 bytes (2.82 GB or 2.63 GiB) |
+| Package | 280 files, 2,824,381,469 bytes (2.82 GB or 2.63 GiB) |
 | Patcher | 248 deltas, all 280 files verified in XDVDFS |
 
 The patcher checks the recipe and inputs, isolates temporary work, handles case differences
@@ -425,9 +430,10 @@ are ignored. Keep output outside the input trees to avoid indexing it as source 
 - Directed xemu checks cover selected routes. The 66 added scenes in the bloom census
   include DBO5. Historical warp tests establish scene loads only.
 - The tester confirmed RB03 audio, opening videos and widescreen presentation on
-  an original Xbox. B103 audio under load and repeated rocket rides still need
-  separate hardware checks.
-- The golden spatula's glow in SM05 remains unconfirmed. The hardware check
+  an original Xbox. The Xbox 360 checks covered B103 audio and two successful
+  rocket rides. The HB01 test shortcut bypassed the 175-spatula requirement.
+  Normal progression to that gate remains unverified.
+- The golden spatula's glow in SM05 remains unconfirmed on original Xbox. That check
   covered snowflakes and Shiny Object sparkles.
 - Geometry and collision checks compare values in the converted data. Only gameplay can
   establish traversal across all surfaces (F54–F59). See the [hardware checklist](NEXT_PHASE.md#physical-xbox-checklist).

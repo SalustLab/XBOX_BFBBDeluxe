@@ -5,13 +5,13 @@
 <h1 align="center">Battle for Bikini Bottom DELUXE</h1>
 
 <p align="center">
-  An unofficial port of <b>Gravity's GameCube mod</b> to the <b>original Xbox</b> by <b>SalustLab</b>.<br>
-  Build a game folder for your Xbox hard drive or an XISO for xbased/xemu.
+  Gravity's GameCube mod, ported to Xbox by <b>SalustLab</b>.<br>
+  Play on <b>original Xbox</b>, <b>Xbox 360 via XeFu</b> or <b>xemu</b>.
 </p>
 
 <p align="center">
   <a href="CHANGELOG.md"><img src="docs/badges/deluxe.svg" alt="DELUXE: 1.2.3"></a>
-  <a href="#playing-the-game"><img src="docs/badges/platform.svg" alt="platform: original Xbox"></a>
+  <a href="#playing-the-game"><img src="docs/badges/platform.svg" alt="platform: original Xbox and Xbox 360"></a>
   <a href="#requirements"><img src="docs/badges/region.svg" alt="region: USA"></a>
   <a href="#installation"><img src="docs/badges/patcher.svg" alt="patcher: Windows, Linux and macOS"></a>
   <img src="docs/badges/game-files.svg" alt="game files: none included">
@@ -21,25 +21,28 @@
 <p align="center">
   <a href="#requirements">Requirements</a> ·
   <b><a href="#installation">Installation</a></b> ·
-  <a href="#command-line">Command line</a> ·
-  <a href="#release-highlights">What's new</a> ·
+  <a href="#playing-the-game">Playing the game</a> ·
+  <a href="#new-game-and-saves">Saves</a> ·
   <a href="#testing-and-known-issues">Known issues</a> ·
-  <a href="#running-the-patcher-from-source">Python</a> ·
-  <a href="#documentation">Documentation</a>
+  <a href="#command-line">Command line</a> ·
+  <a href="#documentation">Documentation</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
 </p>
 
 ---
 
-**Gravity created all DELUXE content**, including the new levels, challenges and gameplay changes.
-SalustLab developed the Xbox conversion tools, runtime fixes and installer for
-*SpongeBob SquarePants: Battle for Bikini Bottom*.
+**Battle for Bikini Bottom DELUXE** adds levels, bonus challenges and optional
+gameplay changes to *SpongeBob SquarePants: Battle for Bikini Bottom*. Try
+Doodle Dimension, take on Torment Dimension or customise SpongeBob’s moves
+before starting a new game.
 
-> **Testing status** — Targeted automated tests in xemu covered all six fixes in DELUXE 1.2.3
-> and the Xbox runtime fixes. **Testing on a physical Xbox and a full playthrough are still pending.**
+Gravity created the mod. SalustLab’s installer combines your US Xbox game
+with the GameCube mod on your computer.
+**You don’t need a GameCube disc or ISO.**
 
 ## Requirements
 
-You need **two inputs** and about **11 GB free** during installation. The finished game
+You need about **11 GB of free space** during installation. The finished game
 takes **2.82 GB (2.63 GiB)**. Allow the same amount again if you keep the XISO.
 
 | Input | Required version | What to select |
@@ -47,12 +50,10 @@ takes **2.82 GB (2.63 GiB)**. Allow the same amount again if you keep the XISO.
 | Xbox game | USA retail | The folder containing `default.xbe`, a Redump `.iso` or an XISO |
 | Gravity's mod | DELUXE **1.2.3** | The extracted folder containing both `files/` and `mod.json` |
 
-**You don't need a GameCube disc or ISO.** The installer reads your originals and writes
-the Xbox version to a new folder.
-
 ## Installation
 
-Extract the entire ZIP and keep `patch/` beside the installer.
+Extract the **Xbox patcher ZIP** and **DELUXE 1.2.3** into separate folders.
+Keep the installer and its `patch/` folder together.
 
 - **Windows 10 or 11 (x64)** — Open **`SalustLab-BFBB-DELUXE-Xbox-Patcher.exe`**.
   The Windows ZIP includes all the tools.
@@ -63,14 +64,62 @@ Extract the entire ZIP and keep `patch/` beside the installer.
 2. Select the DELUXE folder. If you can see `mod.json` inside it, you're at the right level.
 3. Choose a **new output folder** outside the game, mod and patch folders. **Choose parent…**
    suggests a folder named `BFBB DELUXE Xbox`. You can edit the name.
-4. Tick **Also create an XISO image for xbased/xemu** if you want a disc image.
+4. For **xemu**, tick **Also create an XISO image for xbased/xemu**. For either console, leave it unticked.
 5. Select **Build Xbox game**. Keep the installer open until it says **Done**.
 
 The installer checks all **280 files**. For an XISO, it also reads back all 280 files
 and checks the SHA256 of the entire image. If packing fails, [retry with the verified
-folder](#command-line). You can keep using the folder on your Xbox.
+folder](#command-line). You can keep using the verified folder on either console.
 
-### Linux and macOS
+## Playing the game
+
+| Platform | How to launch |
+|---|---|
+| Modded original Xbox | Transfer the complete output folder by FTP to `E:\Games\` or your dashboard's games directory. Launch `default.xbe` from the hard drive. |
+| Modded Xbox 360 with XeFu | Copy the entire output folder to your hard drive, for example `Hdd1:\xbox_classic\BFBB DELUXE\`. Launch `default.xbe` from your dashboard or file manager. |
+| xemu | Load the generated `.xiso.iso` file as the game disc. |
+
+**Xbox 360** uses the same game folder as the original Xbox. Your console must
+already be set up to run original Xbox games through XeFu. The patcher does
+not install XeFu. Keep all the files and subfolders alongside `default.xbe`.
+
+## New Game and saves
+
+Use **A** to change an option and **Start** to confirm your choices.
+
+- **Unlock Bubble Bowl** makes the move available from the start.
+- **Free Bubble Bowl Aim** lets you turn faster while lining up a shot. Leave
+  it off for the original turning speed.
+- **Floaty Bubble Spin** keeps you in the air a little longer during a spin.
+  You can use it independently of Free Bubble Bowl Aim.
+
+Save your game to keep your choices after closing the game. Older Xbox builds
+didn’t record Floaty Bubble Spin or Free Bubble Bowl Aim. To use those moves
+with your preferred settings, choose **New Game** and save to a spare slot.
+
+If you start a new game with **Checkpoint Challenge** unchecked, it stays off
+even if you just loaded a save with the challenge enabled.
+
+## Testing and known issues
+
+| Platform | What we checked |
+|---|---|
+| Original Xbox | Opening videos, widescreen presentation, Rock Bottom sound effects, the gold cards in Goo Lagoon and particle effects in Sand Mountain. |
+| Xbox 360 with XeFu | Startup, saving and reloading after returning to the dashboard, New Game options, level changes, audio and two rocket rides to Outer Space. |
+| xemu | Selected gameplay routes, save behaviour and comparisons of the two aiming speeds. |
+
+Some console checks used temporary level shortcuts. The normal game still
+requires **175 golden spatulas** to board the rocket. A full campaign
+playthrough is still pending.
+
+**Prologue audio** can stutter in xemu from Plankton’s scene onwards. The
+retail Xbox game also stutters there. A crash in xbased remains unresolved.
+
+When reporting an issue, include your platform, the level and the steps that
+triggered it. For a save issue, mention which options you selected and whether
+you restarted the game. On Xbox 360, include your XeFu version if known.
+
+## Linux and macOS
 
 Use **Python 3.10 or later**. The installer uses Tk for its window. Over SSH or without
 Tk or a usable display it prompts in the terminal. Use `--cli` to choose prompts yourself.
@@ -104,13 +153,6 @@ movies before assembling the game. If it reports a different movie, point
 `BFBB_FFMPEG` at a 7.1.1 directory containing `bin/ffmpeg` and `bin/ffprobe`, or run
 the bundled Windows installer. The Linux x86-64 test with 7.1.1 reproduced all ten
 movies. The full game has yet to be verified on macOS.
-
-### Playing the game
-
-| Target | What to do |
-|---|---|
-| Modded original Xbox | Transfer the complete output folder by FTP to `E:\Games\` or your dashboard's games directory. Launch `default.xbe` from the hard drive. |
-| xemu | Load the generated `.xiso.iso` file as the game disc. |
 
 ## Command line
 
@@ -151,46 +193,18 @@ python3 salustlab_patcher.py --xbox "$HOME/Games/BFBB.iso" \
     --out "$HOME/Games/BFBB DELUXE Xbox" --xiso
 ```
 
-## Release highlights
-
-### Gravity's DELUXE 1.2.3
-
-| Area | Change |
-|---|---|
-| Spatula on Ice | Fixes a possible softlock when collecting the spatula. |
-| Arcade Style | Lets you return to Bikini Bottom directly from the pause menu. |
-| SpongeBob's Pineapple | Fixes movement stutter when you turn the camera. |
-| Heist Highway | Hans no longer grabs you while you ride in the passenger seat of a robot's car. The billboards now move in sync with the background, and one has been repositioned. |
-
-### Xbox runtime fixes
-
-- Changing levels releases the correct sound bank, even when two banks share their first sound ID.
-- Rock Bottom has its four missing sound effects back, including the gate and clam sounds.
-- If the drive is full, the autosave warning tells you to free up space and save from **Options** to re-enable autosave.
-- Pressing **Start** to confirm your settings leaves the highlighted option unchanged.
-
-## Testing and known issues
-
-Audio quality and widescreen presentation still need checking on a physical Xbox.
-
-- **Prologue audio** can stutter in xemu from Plankton's scene onwards. The retail Xbox game
-  also stutters there.
-- **Bloom** is disabled throughout the game to match the GameCube presentation.
-
-Please report Xbox port issues to SalustLab. Include the level, the steps to reproduce the
-problem and whether you used an original Xbox or xemu.
-
 ## How the port works
 
 The pipeline converts **246 HIP/HOP archives**. It adapts textures, native
 GameCube geometry, collision data, cutscenes and text for Xbox. Audio uses PCM16 or Xbox
 ADPCM to fit the console's memory budget. A custom XMV writer packages the videos.
+Bloom is disabled to match the GameCube presentation.
 
 The patcher runs the converters on your files, then applies the release deltas.
 Hooks in `default.xbe` implement DELUXE gameplay options and handle Xbox-specific behaviour
 such as sound bank unloading.
 
-### Running the patcher from source
+## Running the patcher from source
 
 The ZIP includes `salustlab_patcher.py` and `hport.py`. The script finds `patch/` next to
 them. From a repository checkout, run `python3 patcher/salustlab_patcher.py` instead.
@@ -200,7 +214,7 @@ Use the same command-line options as above.
 On Windows the executable includes the tools. For a Python run on Windows, put the
 matching `xdelta3.exe`, `xdvdfs.exe`, `ffmpeg.exe` and `ffprobe.exe` in a `bin/` folder
 beside `salustlab_patcher.py` (`patcher/bin/` in a checkout). The patcher checks their hashes.
-On Linux and macOS use the native tools described [above](#linux-and-macos).
+On Linux and macOS, use the [native tools](#linux-and-macos).
 
 ## Documentation
 
@@ -233,9 +247,3 @@ or `licenses/SalustLab-patcher-GPL-3.0.txt` in the Windows ZIP.
 
 If you'd like to support my work on the Xbox port and its conversion tools, you can
 [buy me a coffee on Ko-fi](https://ko-fi.com/salustlab).
-
-All DELUXE content belongs to Gravity. This is an independent, unofficial port.
-
----
-
-<p align="center"><sub>Original Xbox port and patcher by <b>SalustLab</b> · DELUXE by <b>Gravity</b></sub></p>

@@ -2,6 +2,10 @@
 
 ## 1.2.3
 
+- Fixed startup and scene changes on Xbox 360 using XeFu.
+- Fixed Floaty Bubble Spin and Free Bubble Bowl Aim being lost after closing
+  the game and loading a save. Earlier saves lack those two settings.
+- Fixed Checkpoint Challenge carrying over to a new game when left unchecked.
 - Removed the squares around snowflakes and Shiny Object sparkles in the dense fog near Mermaid Man (SM05).
 - Fixed stray pixels below GOLD on the four cards in Goo Lagoon (GL03) on original Xbox hardware.
 - The installer now needs just the US Xbox game and DELUXE 1.2.3. The GameCube
