@@ -22,7 +22,7 @@
   <a href="#requirements">Requirements</a> ·
   <b><a href="#installation">Installation</a></b> ·
   <a href="#playing-the-game">Playing the game</a> ·
-  <a href="#new-game-and-saves">Saves</a> ·
+  <a href="#game-options">Game options</a> ·
   <a href="#testing-and-known-issues">Known issues</a> ·
   <a href="#command-line">Command line</a> ·
   <a href="#documentation">Documentation</a> ·
@@ -37,7 +37,7 @@
 - Explore **over 30 new areas**, including Doodle Dimension, Torment Dimension and Outer Space.
 - Fight new bosses like the **Dirty Bubble** and revisit the original version of **Patrick's Dream**.
 - Try **Checkpoint Challenge** or **Sock Remix** on your next playthrough.
-- Unlock **Bubble Bowl** from the start or use **Floaty Bubble Spin** to stay airborne longer.
+- Customise your run in the **Game Options** menu with early unlocks, movement tweaks and presets.
 
 SalustLab's patcher combines your US Xbox copy of *SpongeBob SquarePants: Battle for Bikini Bottom*
 with Gravity's DELUXE files to build a native Xbox game. **You don't need a GameCube disc or ISO.**
@@ -100,22 +100,11 @@ folder is already good for either console, and you can [retry just the XISO step
 is already set up to run original Xbox titles. Just keep all files and subfolders together
 alongside `default.xbe`.
 
-## New Game and saves
+## Game options
 
-Use **A** to change an option and **Start** to confirm your choices.
-
-- **Unlock Bubble Bowl** makes the move available from the start.
-- **Free Bubble Bowl Aim** lets you turn faster while lining up a shot. Leave
-  it off for the original turning speed.
-- **Floaty Bubble Spin** keeps you in the air a little longer during a spin.
-  You can use it independently of Free Bubble Bowl Aim.
-
-Save your game to keep your choices after closing the game. Older Xbox builds
-didn't record Floaty Bubble Spin or Free Bubble Bowl Aim. To use those moves
-with your preferred settings, choose **New Game** and save to a spare slot.
-
-If you start a new game with **Checkpoint Challenge** unchecked, it stays off
-even if you just loaded a save with the challenge enabled.
+Starting a new game opens the **Game Options** menu, with toggles for early unlocks,
+movement tweaks, challenges and presets. Highlight any option to read what it does at
+the bottom of the screen.
 
 ## Testing and known issues
 
