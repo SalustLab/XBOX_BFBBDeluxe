@@ -33,19 +33,14 @@ from pathlib import Path
 # ---------------------------------------------------------------- constants
 
 WORKDIR = os.path.dirname(os.path.abspath(__file__))   # the repo: out/, tmp/, build/ live here
-GAME_ROOT = os.getenv("BFBB_GAME_ROOT") or (
-    r"E:\Downloads\Nickelodeon SpongeBob SquarePants - Battle for Bikini Bottom (USA)"
-    if os.name == "nt" else os.path.expanduser("~/Games/BFBB Xbox"))
+GAME_ROOT = os.getenv("BFBB_GAME_ROOT") or os.path.expanduser("~/Games/BFBB Xbox")
 DELUXE_VERSION = "1.2.3"
 MOD_FOLDER = f"Battle for Bikini Bottom DELUXE [{DELUXE_VERSION}]"
 MOD_ROOT = os.getenv("BFBB_MOD_ROOT") or os.path.join(WORKDIR, "release", MOD_FOLDER, "files")
 LEDGER = os.path.join(WORKDIR, "ledger.jsonl")
 # F75: the retail GameCube disc the mod lies over (GQPE78 rev 0), read-only - the proof that
 # a mod asset is still the GameCube original.
-GC_ISO = os.getenv("BFBB_GC_ISO") or (
-          r"E:\Downloads\GAMECUBE Nickelodeon SpongeBob SquarePants in - Battle for Bikini Bottom "
-          r"(USA)\Nickelodeon SpongeBob SquarePants in - Battle for Bikini Bottom (USA).iso"
-          if os.name == "nt" else os.path.expanduser("~/Games/GQPE78.iso"))
+GC_ISO = os.getenv("BFBB_GC_ISO") or os.path.expanduser("~/Games/GQPE78.iso")
 # Set by the patcher in each child, after checking the player's input hashes.
 PLAYER_F75 = None
 
@@ -320,8 +315,8 @@ def load_ledger():
                 r = json.loads(line)
                 recs[r["key"]] = r
             except (json.JSONDecodeError, KeyError, TypeError) as ex:
-                raise ValueError(f"{LEDGER}:{n}: unreadable record ({ex}) - restore "
-                                 f"it with: git checkout -- ledger.jsonl") from None
+                raise ValueError(f"{LEDGER}:{n}: unreadable record ({ex}) - rebuild "
+                                 f"it with: python hport.py scan --force") from None
     return recs
 
 

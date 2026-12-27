@@ -13,9 +13,8 @@
 /release/
 /patcher/bin/
 
-# Convert progress and scratch. Unlike ledger.jsonl this is derived state: it records
-# which archives have been converted, and losing it costs time, not truth - re-running
-# `hport convert` rebuilds it from the same immutable inputs.
+# Local pipeline state, convert progress and scratch — derived locally by `hport scan` / `convert`
+/ledger.jsonl
 /convert-log.jsonl
 /tmp/
 
@@ -34,5 +33,3 @@ __pycache__/
 # Scratch
 *.log
 *.tmp
-
-# ledger.jsonl is deliberately NOT ignored — it is the durable state.

@@ -48,11 +48,13 @@ takes **2.82 GB (2.63 GiB)**. Allow the same amount again if you keep the XISO.
 | Input | Required version | What to select |
 |---|---|---|
 | Xbox game | USA retail | The folder containing `default.xbe`, a Redump `.iso` or an XISO |
-| Gravity's mod | DELUXE **1.2.3** | The extracted folder containing both `files/` and `mod.json` |
+| Gravity's mod | [DELUXE **1.2.3**](https://heavyironmodding.org/wiki/Battle_for_Bikini_Bottom_DELUXE) | The extracted folder containing both `files/` and `mod.json` |
 
 ## Installation
 
-Extract the **Xbox patcher ZIP** and **DELUXE 1.2.3** into separate folders.
+Download the **Xbox patcher ZIP** from the [GitHub Releases page](https://github.com/SalustLab/XBOX_BFBBDeluxe/releases/latest)
+and **DELUXE 1.2.3** from the [Heavy Iron Modding wiki](https://heavyironmodding.org/wiki/Battle_for_Bikini_Bottom_DELUXE),
+then extract them into separate folders.
 Keep the installer and its `patch/` folder together.
 
 - **Windows 10 or 11 (x64)** — Open **`SalustLab-BFBB-DELUXE-Xbox-Patcher.exe`**.

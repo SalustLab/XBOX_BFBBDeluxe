@@ -4,7 +4,7 @@ Pipeline and durable state for porting the **Battle for Bikini Bottom DELUXE 1.2
 mod from its only existing platform (GameCube) to the **original Xbox**.
 
 The conversion pipeline tracks 246 valid GameCube archives and 72,109 distinct type/name
-pairs. See [the current handoff](NEXT_PHASE.md) for validation results and remaining gameplay checks.
+pairs. See [FORMAT.md](FORMAT.md) for byte-level measurements and runtime verification notes.
 
 ## Status
 
@@ -30,13 +30,12 @@ on New Game. The maintainer verified both behaviours on Xbox 360 hardware.
 | Patcher | 248 deltas, all 280 files verified in XDVDFS |
 
 The patcher checks the recipe and inputs, isolates temporary work, handles case differences
-in Xbox paths and verifies the disc before replacing output. Directed xemu tests passed.
-See [the handoff](NEXT_PHASE.md) for evidence and physical Xbox checks.
+in Xbox paths and verifies the disc before replacing output. Directed xemu tests and physical
+original Xbox and Xbox 360 checks passed.
 
 ## Historical measurements through 1.1.3
 
 The following counts, risks and test results describe each phase when it ran.
-For 1.2.2 see [the archived run](NEXT_PHASE.md#deluxe-122-update-2026-12-09).
 
 **Phase 0 complete.** Parser validated, state ledger built, residue reconciled
 against an independent reading of the Industrial Park sources.
@@ -315,14 +314,12 @@ oracle, `convert` 244 ok, `verify` 244 ok, `--selftest` OK, gate 88/88 (3,819 oc
 
 ## Layout
 
-The dashboard artwork in `cover_art/` includes the mod's `BFBB_DELUXE_BOX_ART_V18.webp`,
-the transparent `xbox_banner.png` and the Xbox editions `cover_xbox.png` and `poster.jpg`.
+The dashboard artwork lives in `cover_art/cover_xbox.png`.
 
 | file | layer | what it is |
 |---|---|---|
 | `FORMAT.md` | L0 | Byte-level truth about the `HIP`/`HOP` format. Every fact carries how it was measured. |
-| `ledger.jsonl` | L1/L2 | The only durable state store — 375 records, one JSON object per line. Nothing else holds state. |
-| `PLAN.md` | spec | The executable plan: context, measured facts, phases 0–5, risks. |
+| `AGENTS.md` | guide | Architecture, conventions and working rules for contributors and AI agents. |
 | `hport.py` | converter | Indexes the inputs, emits Xbox payloads, runs the archive driver, verifies the output and builds the package. |
 | `patcher/salustlab_patcher.py` | distribution | Builds and applies the recipe, checks file hashes and verifies XDVDFS contents. |
 
@@ -393,18 +390,17 @@ index converted files as a third tree and corrupt every residue number.
 ## Building the converter
 
 `build.sh` compiles **Industrial Park** from source with Roslyn's `csc`, then the driver
-in `driver/`. There is no MSBuild toolset on this machine and no prebuilt release to
-substitute, so driving `csc` by hand is the only route — see `PLAN.md`.
+in `driver/`, without requiring MSBuild or a prebuilt release.
 
 The vendor checkout lives **outside** this repository: Industrial Park is 19 MB of
 GPL-3.0 third-party code and does not belong in git. What the repository keeps is the
 patches and the pin.
 
 ```bash
-git clone --recursive https://github.com/igorseabra4/IndustrialPark /f/Projects/BFBB-DELUXE-vendor/IndustrialPark
-git -C /f/Projects/BFBB-DELUXE-vendor/IndustrialPark checkout ac789ea   # v2026.03.06
-git -C /f/Projects/BFBB-DELUXE-vendor/IndustrialPark submodule update --init --recursive   # the submodules at the pin's commits
-nuget restore /f/Projects/BFBB-DELUXE-vendor/IndustrialPark/IndustrialPark.sln
+git clone --recursive https://github.com/igorseabra4/IndustrialPark ../BFBB-DELUXE-vendor/IndustrialPark
+git -C ../BFBB-DELUXE-vendor/IndustrialPark checkout ac789ea   # v2026.03.06
+git -C ../BFBB-DELUXE-vendor/IndustrialPark submodule update --init --recursive   # the submodules at the pin's commits
+nuget restore ../BFBB-DELUXE-vendor/IndustrialPark/IndustrialPark.sln
 bash build.sh
 ```
 
@@ -436,7 +432,7 @@ are ignored. Keep output outside the input trees to avoid indexing it as source 
 - The golden spatula's glow in SM05 remains unconfirmed on original Xbox. That check
   covered snowflakes and Shiny Object sparkles.
 - Geometry and collision checks compare values in the converted data. Only gameplay can
-  establish traversal across all surfaces (F54–F59). See the [hardware checklist](NEXT_PHASE.md#physical-xbox-checklist).
+  establish traversal across all surfaces (F54–F59).
 
 ## Third-party components and licence
 
