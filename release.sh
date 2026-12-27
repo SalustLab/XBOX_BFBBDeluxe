@@ -86,7 +86,8 @@ fi
 
 # Keep the ZIP usable offline and when the source repository is private.
 mkdir -p "$OUT/cover_art" "$OUT/docs/badges"
-cp README.md CHANGELOG.md DEVELOPMENT.md FORMAT.md "$OUT/"
+cp README.md CHANGELOG.md "$OUT/"
+cp docs/DEVELOPMENT.md docs/FORMAT.md "$OUT/docs/"
 cp cover_art/cover_xbox.png "$OUT/cover_art/"
 cp docs/badges/{deluxe,platform,region,patcher,game-files,license}.svg "$OUT/docs/badges/"
 cp LICENSE "$OUT/licenses/SalustLab-patcher-GPL-3.0.txt"

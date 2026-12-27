@@ -16,7 +16,7 @@ Current status (DELUXE 1.2.3):
   Xbox 360 XeFu startup/scene-change fixes (F94), and cold-boot persistence for New Game
   movement preferences plus Checkpoint Challenge reset (F95).
 - Validated on physical **original Xbox**, physical **Xbox 360**, and **xemu** (see
-  [README.md](README.md#testing-and-known-issues) and [FORMAT.md](FORMAT.md)).
+  [README.md](README.md#testing-and-known-issues) and [docs/FORMAT.md](docs/FORMAT.md)).
   A full 175-spatula campaign playthrough is still pending.
 
 Documentation is layered; each file owns one thing:
@@ -25,15 +25,15 @@ Documentation is layered; each file owns one thing:
 |---|---|
 | `README.md` | Player-facing: what the port is, how to patch, known issues, credits (SalustLab voice). |
 | `CHANGELOG.md` | Xbox port versions and their corresponding DELUXE updates. |
-| `DEVELOPMENT.md` | Maintainer build instructions, conversion pipeline, verification results and open risks. |
-| `FORMAT.md` | Byte-level truth about `HIP`/`HOP` and the engine, facts **F1–F95** (+F32b), each with how it was measured. Read before touching the parser or a writer. |
+| `docs/DEVELOPMENT.md` | Maintainer build instructions, conversion pipeline, verification results and open risks. |
+| `docs/FORMAT.md` | Byte-level truth about `HIP`/`HOP` and the engine, facts **F1–F95** (+F32b), each with how it was measured. Read before touching the parser or a writer. |
 
-New format/runtime findings get the next F-number in `FORMAT.md`, with provenance.
+New format/runtime findings get the next F-number in `docs/FORMAT.md`, with provenance.
 
 ## Commands
 
 Use Python 3 and its standard library, plus the external tools listed in
-[DEVELOPMENT.md](DEVELOPMENT.md#usage). Run these commands in Git Bash from the repository
+[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#usage). Run these commands in Git Bash from the repository
 root after preparing the vendor checkout. Inspect the sweep result before continuing.
 A full 1.2.3 conversion reports 13,638 leftovers (exit 1) with zero failed archives.
 

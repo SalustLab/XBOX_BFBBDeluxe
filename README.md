@@ -226,8 +226,8 @@ On Linux and macOS, use the [native tools](#linux-and-macos).
 | Resource | Contents |
 |---|---|
 | [Changelog](CHANGELOG.md) | Xbox port releases and the corresponding DELUXE versions |
-| [Development notes](DEVELOPMENT.md) | Build instructions, conversion tools and verification results |
-| [Format reference](FORMAT.md) | Archive layouts, Xbox runtime behaviour and evidence for each fix |
+| [Development notes](docs/DEVELOPMENT.md) | Build instructions, conversion tools and verification results |
+| [Format reference](docs/FORMAT.md) | Archive layouts, Xbox runtime behaviour and evidence for each fix |
 | [Xbox cover](cover_art/cover_xbox.png) | Full-size dashboard artwork |
 
 ## Credits
