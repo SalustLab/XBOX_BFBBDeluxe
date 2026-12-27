@@ -114,8 +114,9 @@ Some console checks used temporary level shortcuts. The normal game still
 requires **175 golden spatulas** to board the rocket. A full campaign
 playthrough is still pending.
 
-**Prologue audio** can stutter in xemu from Plankton’s scene onwards. The
-retail Xbox game also stutters there. A crash in xbased remains unresolved.
+**Prologue audio** can stutter in xemu from Plankton’s scene onwards.
+
+**xbased** freezes upon collecting the first Golden Spatula, use xemu instead.
 
 When reporting an issue, include your platform, the level and the steps that
 triggered it. For a save issue, mention which options you selected and whether
