@@ -6,7 +6,7 @@
 
 <p align="center">
   Gravity's GameCube mod, ported to Xbox by <b>SalustLab</b>.<br>
-  Play on <b>original Xbox</b>, <b>Xbox 360 via XeFu</b> or <b>xemu</b>.
+  Play on <b>original Xbox</b>, <b>Xbox 360</b> or <b>xemu</b>.
 </p>
 
 <p align="center">
@@ -76,12 +76,12 @@ folder](#command-line). You can keep using the verified folder on either console
 | Platform | How to launch |
 |---|---|
 | Modded original Xbox | Transfer the complete output folder by FTP to `E:\Games\` or your dashboard's games directory. Launch `default.xbe` from the hard drive. |
-| Modded Xbox 360 with XeFu | Copy the entire output folder to your hard drive, for example `Hdd1:\xbox_classic\BFBB DELUXE\`. Launch `default.xbe` from your dashboard or file manager. |
+| Modded Xbox 360 | Copy the entire output folder to your hard drive, for example `Hdd1:\xbox_classic\BFBB DELUXE\`. Launch `default.xbe` from your dashboard or file manager. |
 | xemu | Load the generated `.xiso.iso` file as the game disc. |
 
 **Xbox 360** uses the same game folder as the original Xbox. Your console must
-already be set up to run original Xbox games through XeFu. The patcher does
-not install XeFu. Keep all the files and subfolders alongside `default.xbe`.
+already be set up to run original Xbox games. Keep all the files and
+subfolders alongside `default.xbe`.
 
 ## New Game and saves
 
@@ -102,10 +102,12 @@ even if you just loaded a save with the challenge enabled.
 
 ## Testing and known issues
 
+We tested the port on physical original Xbox and Xbox 360 consoles, as well as in xemu.
+
 | Platform | What we checked |
 |---|---|
 | Original Xbox | Opening videos, widescreen presentation, Rock Bottom sound effects, the gold cards in Goo Lagoon and particle effects in Sand Mountain. |
-| Xbox 360 with XeFu | Startup, saving and reloading after returning to the dashboard, New Game options, level changes, audio and two rocket rides to Outer Space. |
+| Xbox 360 | Startup, saving and reloading after returning to the dashboard, New Game options, level changes, audio and two rocket rides to Outer Space. |
 | xemu | Selected gameplay routes, save behaviour and comparisons of the two aiming speeds. |
 
 Some console checks used temporary level shortcuts. The normal game still
@@ -117,7 +119,7 @@ retail Xbox game also stutters there. A crash in xbased remains unresolved.
 
 When reporting an issue, include your platform, the level and the steps that
 triggered it. For a save issue, mention which options you selected and whether
-you restarted the game. On Xbox 360, include your XeFu version if known.
+you restarted the game.
 
 ## Linux and macOS
 

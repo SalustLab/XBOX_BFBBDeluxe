@@ -2,7 +2,7 @@
 
 ## 1.2.3
 
-- Fixed startup and scene changes on Xbox 360 using XeFu.
+- Fixed startup and scene changes on Xbox 360.
 - Fixed Floaty Bubble Spin and Free Bubble Bowl Aim being lost after closing
   the game and loading a save. Earlier saves lack those two settings.
 - Fixed Checkpoint Challenge carrying over to a new game when left unchecked.
