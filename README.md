@@ -108,9 +108,9 @@ the bottom of the screen.
 
 ## Testing and known issues
 
-We tested the port on physical original Xbox and Xbox 360 consoles, as well as in xemu.
+I tested the port on physical original Xbox and Xbox 360 consoles, as well as in xemu.
 
-| Platform | What we checked |
+| Platform | What I checked |
 |---|---|
 | Original Xbox | Opening videos, widescreen presentation, Rock Bottom sound effects, the gold cards in Goo Lagoon and particle effects in Sand Mountain. |
 | Xbox 360 | Startup, saving and reloading after returning to the dashboard, New Game options, level changes, audio and two rocket rides to Outer Space. |
@@ -163,7 +163,7 @@ Homebrew `python-tk` package matching your Python version.
 or CPU can shift the output bytes. Because the patcher verifies all ten converted movies before
 assembling the game, a mismatch will stop the build. If that happens, point `BFBB_FFMPEG` at an
 FFmpeg 7.1.1 directory containing `bin/ffmpeg` and `bin/ffprobe`, or use the bundled Windows build.
-Linux x86-64 with 7.1.1 reproduced all ten movies; we haven't verified a full build on macOS yet.
+Linux x86-64 with 7.1.1 reproduced all ten movies; I haven't verified a full build on macOS yet.
 
 </details>
 
