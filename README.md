@@ -5,7 +5,7 @@
 <h1 align="center">Battle for Bikini Bottom DELUXE</h1>
 
 <p align="center">
-  <b>Gravity</b> created the GameCube mod. <b>SalustLab</b> ported it to the original Xbox.<br>
+  Unofficial original Xbox port by <b>SalustLab</b> of <b>Gravity</b>'s GameCube mod (no involvement from Gravity).<br>
   Play on a modded <b>original Xbox</b>, a modded <b>Xbox 360</b> or <b>xemu</b>.
 </p>
 
@@ -221,7 +221,8 @@ GameCube look.
 
 On your machine, the patcher runs these converters on your files and applies the release deltas.
 Hooks in `default.xbe` add the DELUXE gameplay options and handle Xbox-specific behaviour like
-sound bank unloading.
+sound bank unloading. AI tools were used during development of this port and its conversion
+pipeline.
 
 ## Running the patcher from source
 
@@ -251,7 +252,7 @@ starting. On Linux and macOS, install the [native tools](#linux-and-macos).
 
 ## Credits
 
-- **Gravity** created *Battle for Bikini Bottom DELUXE* and all its mod content.
+- **Gravity** created *Battle for Bikini Bottom DELUXE* and all its mod content ([Heavy Iron Modding wiki](https://heavyironmodding.org/wiki/Battle_for_Bikini_Bottom_DELUXE) · [YouTube](https://www.youtube.com/channel/UCkHi2WYX6mYHQvxfXsMSN2w) · [Discord](https://discord.gg/2AAUaRArhn)).
 - **Heavy Iron Studios** developed the original game, published by **THQ**.
 - **igorseabra4** developed **Industrial Park**, whose library handles archive conversion.
 - **Heavy Iron Modding** documented the game's file formats.
@@ -260,9 +261,10 @@ starting. On Linux and macOS, install the [native tools](#linux-and-macos).
 
 ## Legal
 
-This unofficial fan project has no affiliation with or endorsement from Nickelodeon, THQ Nordic,
-Heavy Iron Studios, Microsoft, Nintendo or Gravity. The distribution contains no game or mod data.
-You must supply legally obtained copies of the Xbox game and DELUXE.
+This is an unofficial fan port by SalustLab with no involvement from Gravity. It has no
+affiliation with or endorsement from Nickelodeon, THQ Nordic, Heavy Iron Studios, Microsoft,
+Nintendo or Gravity. The distribution contains no game or mod data. You must supply legally
+obtained copies of the Xbox game and DELUXE.
 
 The port and patcher code is licensed under **GPL-3.0**. See `LICENSE` in the repository
 or `licenses/SalustLab-patcher-GPL-3.0.txt` in the Windows ZIP.
