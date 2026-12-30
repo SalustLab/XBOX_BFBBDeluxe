@@ -31,6 +31,10 @@
 
 ---
 
+> [!NOTE]
+> This is an unofficial Xbox port by SalustLab with no involvement from Gravity.
+> AI tools were used during development of the port and its conversion pipeline.
+
 ## What's new in DELUXE?
 
 - Collect **200 Golden Spatulas** (up from 100) and find all **100 of Patrick's socks**.
@@ -221,8 +225,7 @@ GameCube look.
 
 On your machine, the patcher runs these converters on your files and applies the release deltas.
 Hooks in `default.xbe` add the DELUXE gameplay options and handle Xbox-specific behaviour like
-sound bank unloading. AI tools were used during development of this port and its conversion
-pipeline.
+sound bank unloading.
 
 ## Running the patcher from source
 
