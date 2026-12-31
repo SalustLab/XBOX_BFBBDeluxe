@@ -1,5 +1,11 @@
 # Xbox port changelog
 
+## 1.2.3-r2
+
+- Fixed the installer rejecting US Xbox copies with the media check patch already
+  applied to `default.xbe`. The game files are identical to 1.2.3-r1. If you
+  already installed DELUXE successfully, there's no need to reinstall.
+
 ## 1.2.3-r1
 
 - Fixed startup and scene changes on Xbox 360.

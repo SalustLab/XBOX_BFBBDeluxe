@@ -44,6 +44,7 @@ elif HERE == hport.WORKDIR:
 else:
     PATCH_DEFAULT = os.path.join(hport.WORKDIR, "release", "patch")
 XISO_SHA256 = "85772daa4da28016304da75175b2c7eb97d04f59a991645b64a256a46c4324e1"
+MEDIA_XBE_SHA1 = "cea76d1850fd5cd300b04afa12a90ff023139d72"  # USA with F69 already applied
 GC_ID, GC_REVISION = "GQPE78", 0
 GC_DISC = "360ea847befccf40c2f7fb1a741bd533ff34845a"  # retail archive fingerprint
 RECIPE_HEADER = {"format": PATCH_FORMAT, "version": hport.DELUXE_VERSION, "title": TITLE,
@@ -845,6 +846,22 @@ def apply(args, say):
     return 0
 
 
+def prepare_retail_xbe(retail, work, say):
+    """Undo F69 only for the known XISO variant. The recipe still checks the result."""
+    path = retail["default.xbe"]
+    with open(path, "rb") as src:
+        raw = bytearray(src.read(0x28C000 + 1))
+    if len(raw) != 0x28C000 or hashlib.sha1(raw).hexdigest() != MEDIA_XBE_SHA1:
+        return retail
+    raw[0x1A747A] = 0x7D  # retail JGE in place of JMP
+    path = os.path.join(work, "base.xbe")
+    with open(path, "xb") as dest:
+        dest.write(raw)
+    say("  Found the media check patch. Restored the original byte in a temporary copy.")
+    # Keep the scan index unchanged: canonical_tree would otherwise copy the entire disc.
+    return {**retail, "default.xbe": path}
+
+
 def apply_files(args, say, recipe, out, work, partial):
     patch = args.patch
 
@@ -867,7 +884,7 @@ def apply_files(args, say, recipe, out, work, partial):
         raise InputError(f"Select the {MOD_NAME} folder containing files/ and mod.json.") from ex
     if name != hport.MOD_FOLDER or not os.path.isdir(mod):
         raise InputError(f"Expected {MOD_NAME} with its original files/ and mod.json.")
-    trees = {"xbox": retail, "mod": tree_index(mod)}
+    trees = {"xbox": prepare_retail_xbe(retail, work, say), "mod": tree_index(mod)}
     bad = []
     for ref, want in recipe["inputs"].items():
         tree, rel = ref.split(":", 1)

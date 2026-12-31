@@ -35,7 +35,7 @@ from pathlib import Path
 WORKDIR = os.path.dirname(os.path.abspath(__file__))   # the repo: out/, tmp/, build/ live here
 GAME_ROOT = os.getenv("BFBB_GAME_ROOT") or os.path.expanduser("~/Games/BFBB Xbox")
 DELUXE_VERSION = "1.2.3"
-PORT_REVISION = "r1"
+PORT_REVISION = "r2"
 PORT_VERSION = f"{DELUXE_VERSION}-{PORT_REVISION}"
 MOD_FOLDER = f"Battle for Bikini Bottom DELUXE [{DELUXE_VERSION}]"
 MOD_ROOT = os.getenv("BFBB_MOD_ROOT") or os.path.join(WORKDIR, "release", MOD_FOLDER, "files")

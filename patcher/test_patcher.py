@@ -7,6 +7,8 @@ import struct
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
+from unittest.mock import patch as override
 
 import bfbb_deluxe_xbox_patcher as p
 
@@ -126,6 +128,36 @@ def check_fast_child():
             raise AssertionError("ignored xdelta failure")
 
 
+def check_media_xbe(root, xbox, deluxe, patch):
+    # Stand in for the two private executables with the same F69 byte difference.
+    source = xbox / "default.xbe"
+    original = source.read_bytes()
+    recipe = patch / "recipe.json"
+    saved = recipe.read_bytes()
+    data = json.loads(saved)
+    retail = bytearray(0x28C000)
+    retail[0x1A747A] = 0x7D
+    media = retail.copy()
+    media[0x1A747A] = 0xEB
+    target = next(e for e in data["files"] if e["rel"] == "default.xbe")
+    target["size"] = len(retail)
+    target["sha1"] = data["inputs"]["xbox:default.xbe"] = hashlib.sha1(retail).hexdigest()
+    recipe.write_text(json.dumps(data), encoding="utf-8")
+    out = root / "from-media"
+    args = SimpleNamespace(xbox=xbox, deluxe=deluxe, patch=patch, out=out,
+                           xiso=False, xiso_only=False, keep_work=False)
+    source.write_bytes(media)
+    # Even when restoring the byte would yield a match, require the known input hash.
+    result = cli("--patch", patch, "--xbox", xbox, "--deluxe", deluxe, "--out", out, code=2)
+    assert "different: xbox default.xbe" in result and "[3/5]" not in result
+    with override.object(p, "MEDIA_XBE_SHA1", hashlib.sha1(media).hexdigest()):
+        assert p.apply(args, print) == 0
+    assert source.read_bytes() == media
+    assert (out / "default.xbe").read_bytes() == retail
+    source.write_bytes(original)
+    recipe.write_bytes(saved)
+
+
 def check(root):
     if os.name == "nt":
         check_fast_child()
@@ -142,6 +174,7 @@ def check(root):
 
     xbox, deluxe, patch = root / "xbox", root / "deluxe", root / "patch"
     fixture(root, xbox, deluxe, patch)
+    check_media_xbe(root, xbox, deluxe, patch)
     out = root / "Instalação Xbox 雪" / "game"
     image = out.with_suffix(".xiso.iso")
     args = ["--patch", patch, "--deluxe", deluxe, "--xbox", xbox]
